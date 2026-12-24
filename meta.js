@@ -50,13 +50,60 @@
     };
     return p;
   };
+  function isObj(x) { return !!x && typeof x === 'object' && !Array.isArray(x); }
+  function num(x, def, lo, hi) { x = +x; if (!isFinite(x)) x = def; if (lo !== undefined && x < lo) x = lo; if (hi !== undefined && x > hi) x = hi; return x; }
   M.fix = function (p) {
-    var d = M.newProfile();
-    for (var k in d) if (p[k] === undefined) p[k] = d[k];
-    for (var s in d.design) if (p.design[s] === undefined) p.design[s] = 0;
-    for (var l in d.lattice) if (p.lattice[l] === undefined) p.lattice[l] = 0;
-    for (var c in d.cheat) if (p.cheat[c] === undefined) p.cheat[c] = d.cheat[c];
+    if (!isObj(p)) throw new Error('bad save');
+    var d = M.newProfile(), k, s;
+    for (k in d) {
+      if (p[k] === undefined || p[k] === null) { p[k] = d[k]; continue; }
+      if (typeof d[k] === 'number') p[k] = num(p[k], d[k]);
+      else if (Array.isArray(d[k])) { if (!Array.isArray(p[k])) p[k] = d[k]; }
+      else if (isObj(d[k])) { if (!isObj(p[k])) p[k] = d[k]; }
+    }
+    ['coin', 'diamond', 'techPoint', 'tiOre', 'gexp', 'runs'].forEach(function (r) { p[r] = Math.max(0, p[r]); });
+    p.grade = Math.round(num(p.grade, 1, 1, 600)); p.chapter = Math.round(num(p.chapter, 1, 1, 300));
+    for (s in d.design) p.design[s] = Math.max(0, num(p.design[s], 0));
+    for (s in d.lattice) p.lattice[s] = Math.round(num(p.lattice[s], 0, 0, 300));
+    for (s in d.cheat) if (p.cheat[s] === undefined) p.cheat[s] = d.cheat[s];
+    p.cheat.atkMul = num(p.cheat.atkMul, 1, 0.01, 1e12); p.cheat.hpMul = num(p.cheat.hpMul, 1, 0.01, 1e12);
+    for (s in d.settings) if (p.settings[s] === undefined) p.settings[s] = d.settings[s];
+    p.settings.speed = Math.round(num(p.settings.speed, 1, 1, 3));
+    for (s in d.stats) p.stats[s] = Math.max(0, num(p.stats[s], 0));
+    for (s in p.research) p.research[s] = Math.round(num(p.research[s], 0, 0, M.researchMax(s) || 0));
+    // 芯片
+    var seen = {}, nchips = GT.D.chips.length, maxUid = 0;
+    p.chips = p.chips.filter(function (c) {
+      if (!isObj(c) || SLOTS.indexOf(c.slot) < 0) return false;
+      c.uid = Math.round(num(c.uid, 0)); if (c.uid <= 0 || seen[c.uid]) return false; seen[c.uid] = 1;
+      c.q = Math.round(num(c.q, 0, 0, 6)); c.lv = Math.round(num(c.lv, 1, 1, M.chipMaxLv)); c.tier = Math.round(num(c.tier, 1, 1, 300));
+      c.aff = Array.isArray(c.aff) ? c.aff.filter(function (a) { return typeof a === 'number' && a >= 0 && a < nchips && a % 1 === 0; }) : [];
+      c.s = !!c.s; if (c.uid > maxUid) maxUid = c.uid;
+      return true;
+    });
+    p.nextUid = Math.max(Math.round(num(p.nextUid, 1, 1)), maxUid + 1);
+    for (s in p.equipped) if (SLOTS.indexOf(s) < 0 || !seen[p.equipped[s]] || M.chipByUid(p, p.equipped[s]).slot !== s) delete p.equipped[s];
+    // 无人机
+    var okD = {}; M.DRONES.forEach(function (x) { okD[x.sid] = 1; });
+    for (s in p.drones) { var dr = p.drones[s]; if (!okD[s] || !isObj(dr)) { delete p.drones[s]; continue; } dr.lv = Math.round(num(dr.lv, 0, 0, GT.D.droneup.length - 1)); dr.q = Math.round(num(dr.q, 0, 0, 6)); }
+    p.droneSlots = p.droneSlots.map(Number).filter(function (x, i, a) { return p.drones[x] && a.indexOf(x) === i; }).slice(0, 2);
+    p.patrolT = num(p.patrolT, Date.now(), 0, Date.now());
+    if (p.K !== undefined && !isObj(p.K)) delete p.K;
     return p;
+  };
+  // 把存档里的自定义系数套到 M.K（带范围检查）
+  M.applyK = function (K) {
+    if (!isObj(K)) return;
+    M.K.chipAtk = num(K.chipAtk, 4, 0.01, 1e6); M.K.chipHp = num(K.chipHp, 20, 0.01, 1e6); M.K.tierPow = num(K.tierPow, 1, 0.5, 1);
+  };
+  // 芯片太多时自动分解最弱的（没装备的），防止存档越来越大
+  M.CHIP_CAP = 600;
+  M.trimChips = function (p) {
+    if (p.chips.length <= M.CHIP_CAP) return null;
+    var free = p.chips.filter(function (c) { return !M.isEquipped(p, c); }).sort(function (a, b) { return M.chipScore(a) - M.chipScore(b); });
+    var n = 0, coin = 0, target = M.CHIP_CAP - 100;
+    while (p.chips.length > target && n < free.length) { coin += M.dismantle(p, free[n]); n++; }
+    return { n: n, coin: coin };
   };
 
   // ===== 冒险等级 =====
@@ -336,6 +383,8 @@
     if (res.win) { p.clears[run.ch] = (p.clears[run.ch] || 0) + 1; if (run.ch >= p.chapter && p.chapter < 300) p.chapter = run.ch + 1; }
     p.runs++; p.stats.kills += res.kills; p.stats.time += res.time;
     p.t = Date.now();
+    got.trimmed = M.trimChips(p);
+    if (got.trimmed) got.chips = got.chips.filter(function (c) { return p.chips.indexOf(c) >= 0; });
     res.got = got;
     return res;
   };
@@ -376,11 +425,11 @@
 
   // ===== 外挂 =====
   M.cheat = {
-    add: function (p, res, n) { p.cheat.used = true; if (res === 'design') M.SLOTS.forEach(function (s) { p.design[s] += n; }); else p[res] = (p[res] || 0) + n; },
+    add: function (p, res, n) { n = num(n, 0, 0, 1e15); p.cheat.used = true; if (res === 'design') M.SLOTS.forEach(function (s) { p.design[s] += n; }); else p[res] = (p[res] || 0) + n; },
     maxResearch: function (p, sid) { p.cheat.used = true; p.research[sid] = M.researchMax(sid); },
-    setLattice: function (p, slot, lv) { p.cheat.used = true; p.lattice[slot] = Math.max(0, Math.min(300, lv)); },
-    unlockChapter: function (p, ch) { p.cheat.used = true; p.chapter = Math.max(1, Math.min(300, ch)); },
-    setGrade: function (p, g) { p.cheat.used = true; p.grade = Math.max(1, Math.min(600, g)); },
-    chip: function (p, slot, q, tier, lv, s) { p.cheat.used = true; return M.makeChip(p, { slot: slot, q: q, tier: tier, lv: lv, s: s }); }
+    setLattice: function (p, slot, lv) { p.cheat.used = true; p.lattice[slot] = Math.round(num(lv, 0, 0, GT.D.lattice[slot].length)); },
+    unlockChapter: function (p, ch) { p.cheat.used = true; p.chapter = Math.round(num(ch, 1, 1, 300)); },
+    setGrade: function (p, g) { p.cheat.used = true; p.grade = Math.round(num(g, 1, 1, 600)); p.gexp = 0; },
+    chip: function (p, slot, q, tier, lv, s) { p.cheat.used = true; if (SLOTS.indexOf(slot) < 0) slot = 'weapon'; return M.makeChip(p, { slot: slot, q: Math.round(num(q, 3, 0, 6)), tier: Math.round(num(tier, 1, 1, 300)), lv: Math.round(num(lv, 1, 1, M.chipMaxLv)), s: !!s }); }
   };
 })(GT);

@@ -32,10 +32,10 @@
     R.dpr = dpr; R.W = w; R.H = h;
     var fw = C.XMAX - C.XMIN + 0.4, fh = C.YMAX - C.YMIN + 0.8;
     var topInset = 74, botInset = 54, ah = Math.max(200, h - topInset - botInset);
-    R.s = Math.min(w / fw, ah / fh);
+    R.s = R.s0 = Math.min(w / fw, ah / fh);
     R.cx = w / 2;
-    var fieldTop = topInset + Math.max(0, (ah - fh * R.s) / 2);
-    R.cy = fieldTop + (C.YMAX + 0.4) * R.s;
+    var fieldTop = topInset + Math.max(0, (ah - fh * R.s0) / 2);
+    R.cy = fieldTop + (C.YMAX + 0.4) * R.s0;
   };
   function X(x) { return R.cx + x * R.s; }
   function Y(y) { return R.cy - y * R.s; }
@@ -49,7 +49,9 @@
   }
 
   R.draw = function (run, opts) {
-    var ctx = R.ctx, s = R.s, dpr = R.dpr;
+    var ctx = R.ctx, dpr = R.dpr;
+    R.s = R.s0 / (run && run.viewZoom ? run.viewZoom() : 1);   // “鹰眼视野 / 隧道视觉”会缩放画面
+    var s = R.s;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     // 背景
     var g = ctx.createLinearGradient(0, 0, 0, R.H);

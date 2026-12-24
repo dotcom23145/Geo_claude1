@@ -27,7 +27,19 @@
   var $ = function (id) { return document.getElementById(id); };
   function clear(e) { while (e.firstChild) e.removeChild(e.firstChild); return e; }
   var fmt = GT.fmt;
-  function toast(s) { var t = $('toast'); t.textContent = s; t.classList.add('show'); clearTimeout(toast.tm); toast.tm = setTimeout(function () { t.classList.remove('show'); }, 2200); }
+  // 提示条：排队显示，后来的不会把前一条盖掉
+  var toastQ = [], toastBusy = false, toastCur = '';
+  function toast(s) {
+    if (s === toastCur || toastQ[toastQ.length - 1] === s) return;
+    toastQ.push(s); if (toastQ.length > 2) toastQ.shift();
+    if (!toastBusy) nextToast();
+  }
+  function nextToast() {
+    var t = $('toast');
+    if (!toastQ.length) { toastBusy = false; toastCur = ''; return; }
+    toastBusy = true; toastCur = toastQ.shift(); t.textContent = toastCur; t.classList.add('show');
+    setTimeout(function () { t.classList.remove('show'); setTimeout(nextToast, 220); }, toastQ.length ? 1500 : 2200);
+  }
   UI.toast = toast;
 
   // ---------- 文本 ----------
@@ -58,10 +70,17 @@
 
   // ---------- 存档 ----------
   var Store = { db: null, ready: false, writing: false, pending: false, tm: 0 };
-  function loadLocal() { try { var s = localStorage.getItem(SAVE_KEY); return s ? JSON.parse(s) : null; } catch (e) { return null; } }
+  function keepCopy(suffix, raw) { try { if (raw) localStorage.setItem(SAVE_KEY + suffix, raw); } catch (e) { } }
+  function loadLocal() {
+    var s = null;
+    try { s = localStorage.getItem(SAVE_KEY); } catch (e) { return null; }
+    if (!s) return null;
+    try { var o = JSON.parse(s); Store.raw = s; return o; } catch (e) { keepCopy('_bad', s); return null; }
+  }
   function save() {
     P.t = Date.now();
-    try { localStorage.setItem(SAVE_KEY, JSON.stringify(P)); } catch (e) { }
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(P)); Store.failed = false; }
+    catch (e) { if (!Store.failed) { Store.failed = true; toast('存档没写进去：手机存储空间可能满了'); } }
     if (Store.ready) { clearTimeout(Store.tm); Store.tm = setTimeout(pushRemote, 1500); }
   }
   UI.save = save;
@@ -75,7 +94,10 @@
       .catch(function () { setCloud('err'); })
       .then(function () { Store.writing = false; if (Store.pending) { Store.pending = false; pushRemote(); } });
   }
-  function setCloud(s) { Store.state = s; var e = $('cloud'); if (e) { e.textContent = s === 'ok' ? '☁ 已同步' : s === 'err' ? '☁ 同步失败' : s === 'wait' ? '☁ 连接中' : '本机存档'; e.className = 'cloud ' + s; } }
+  function setCloud(s) {
+    Store.state = s; var e = $('cloud');
+    if (e && GT.PWA) { e.textContent = Store.offline ? '✓ 断网可玩' : (Store.noSW ? '本机存档' : '离线文件准备中…'); e.className = 'cloud ' + (Store.offline ? 'ok' : ''); return; }
+    if (e) { e.textContent = s === 'ok' ? '☁ 已同步' : s === 'err' ? '☁ 同步失败' : s === 'wait' ? '☁ 连接中' : '本机存档'; e.className = 'cloud ' + s; } }
   function initRemote() {
     if (!(window.claude && typeof window.claude.use === 'function')) { setCloud('local'); return; }
     setCloud('wait');
@@ -92,7 +114,7 @@
             if (d && d.json) {
               try {
                 var r = JSON.parse(d.json);
-                if ((r.t || 0) > (P.t || 0) && !loop.run) { P = M.fix(r); try { localStorage.setItem(SAVE_KEY, d.json); } catch (e) { } render(); toast('已读取云端存档'); }
+                if ((r.t || 0) > (P.t || 0) && !loop.run) { P = M.fix(r); M.applyK(P.K || {}); try { localStorage.setItem(SAVE_KEY, d.json); } catch (e) { } render(); toast('已读取云端存档'); }
               } catch (e) { }
             }
             Store.ready = true; setCloud('ok'); save();
@@ -390,8 +412,8 @@
       h('div', { class: 'row' }, [h('span', { text: '攻击 ×' }), am, h('span', { text: '血量 ×' }), hm]),
       h('div', { class: 'small', text: '战斗中点左上角暂停，还能：直接升级、任选升级卡、清屏、回满血。' })
     ]));
-    var ka = h('input', { type: 'number', step: '0.5', value: M.K.chipAtk, onchange: function () { M.K.chipAtk = +ka.value || 4; P.K = M.K; save(); render(); } });
-    var kh = h('input', { type: 'number', step: '1', value: M.K.chipHp, onchange: function () { M.K.chipHp = +kh.value || 20; P.K = M.K; save(); render(); } });
+    var ka = h('input', { type: 'number', step: '0.5', value: M.K.chipAtk, onchange: function () { M.applyK({ chipAtk: +ka.value || 4, chipHp: M.K.chipHp, tierPow: M.K.tierPow }); P.K = M.K; save(); render(); } });
+    var kh = h('input', { type: 'number', step: '1', value: M.K.chipHp, onchange: function () { M.applyK({ chipAtk: M.K.chipAtk, chipHp: +kh.value || 20, tierPow: M.K.tierPow }); P.K = M.K; save(); render(); } });
     var tp = h('input', { type: 'number', step: '0.01', min: 0.5, max: 1, value: M.K.tierPow, onchange: function () { M.K.tierPow = Math.max(0.5, Math.min(1, +tp.value || 1)); P.K = M.K; save(); render(); } });
     s.appendChild(h('div', { class: 'card' }, [h('b', { text: '我自己设计的系数（原版公式拿不到）' }),
       h('div', { class: 'small', text: '芯片主属性 =（品质基础 + 成长×(等级−1)）× 掉落章节的敌人强度 × 系数。默认攻击 4、血量 20。觉得太难就调大。' }),
@@ -402,11 +424,12 @@
     var ta = h('textarea', { rows: 3, placeholder: '粘贴存档文本后点“导入”' });
     s.appendChild(h('div', { class: 'card' }, [h('b', { text: '存档' }),
       h('div', { class: 'btnrow' }, [h('button', { class: 'btn sm ghost', onclick: function () { ta.value = JSON.stringify(P); ta.select(); toast('已放进文本框，复制保存即可'); } }, '导出'),
-        h('button', { class: 'btn sm ghost', onclick: function () { try { var o = JSON.parse(ta.value); P = M.fix(o); if (P.K) for (var k in P.K) M.K[k] = P.K[k]; save(); render(); toast('已导入'); } catch (e) { toast('文本不对，导入失败'); } } }, '导入'),
+        h('button', { class: 'btn sm ghost', onclick: function () { var np; try { np = M.fix(JSON.parse(ta.value)); } catch (e) { return toast('文本不对，导入失败'); } keepCopy('_before_import', JSON.stringify(P)); P = np; M.applyK(P.K || {}); viewCh = P.chapter; save(); render(); toast('已导入'); } }, '导入'),
         h('button', { class: 'btn sm ghost', onclick: function () { ta.value = JSON.stringify(P); try { navigator.clipboard.writeText(ta.value).then(function () { toast('存档已复制'); }, function () { ta.select(); toast('复制被拦了，请手动复制文本框'); }); } catch (e) { ta.select(); } } }, '复制存档'),
-        h('button', { class: 'btn sm danger', onclick: function (ev) { var b = ev.currentTarget; if (b.dataset.arm !== '1') { b.dataset.arm = '1'; b.textContent = '再点一次确认清空'; setTimeout(function () { b.dataset.arm = ''; b.textContent = '清空存档'; }, 4000); return; } P = M.newProfile(); save(); viewCh = 1; render(); toast('已清空，重新开始'); } }, '清空存档')]),
+        h('button', { class: 'btn sm danger', onclick: function (ev) { var b = ev.currentTarget; if (b.dataset.arm !== '1') { b.dataset.arm = '1'; b.textContent = '再点一次确认清空'; setTimeout(function () { b.dataset.arm = ''; b.textContent = '清空存档'; }, 4000); return; } keepCopy('_before_reset', JSON.stringify(P)); P = M.newProfile(); M.applyK({}); save(); viewCh = 1; render(); toast('已清空，重新开始'); } }, '清空存档')]),
       ta
     ]));
+    if (GT.BUILD) s.appendChild(h('div', { class: 'small pad', text: '版本 ' + GT.BUILD + (GT.PWA ? ' · 离线版' : '') }));
   }
 
   // ---------- 弹窗 ----------
@@ -430,7 +453,6 @@
     R.resize();
     buildHUD();
     wake(true);
-    if (GT.PWA) { try { history.pushState({ gtBattle: true }, ''); } catch (e) { } }
   }
   // 战斗中屏幕常亮
   var wakeLock = null;
@@ -440,15 +462,25 @@
       if (!on && wakeLock) { wakeLock.release(); wakeLock = null; }
     } catch (e) { }
   }
-  // 安卓返回键：战斗中改成暂停
-  var ignorePop = false;
+  // 安卓返回键（只在装到桌面的版本里接管）：先关弹窗 / 暂停 / 回主页，在主页再按一次才退出
+  var backArmed = false;
+  function armBack() { if (!GT.PWA || backArmed) return; try { history.pushState({ gt: 1 }, ''); backArmed = true; } catch (e) { } }
+  window.addEventListener('pointerdown', armBack, true);
   window.addEventListener('popstate', function () {
     if (!GT.PWA) return;
-    if (ignorePop) { ignorePop = false; return; }
-    if (loop.run) {
-      if (!loop.run.over && !loop.run.choice) openPause();
-      try { history.pushState({ gtBattle: true }, ''); } catch (e) { }
-    } else if (!$('modal').hidden) closeModal();
+    backArmed = false;
+    var run = loop.run, handled = true;
+    if (run) {
+      if (run.over) { if (loop.resultShown) exitBattle(); }
+      else if (run.choice) { /* 要先选完升级卡 */ }
+      else if (loop.paused) closePause();
+      else openPause();
+    }
+    else if (!$('modal').hidden) closeModal();
+    else if (tab === 'tech' && techSel) { techSel = null; render(); }
+    else if (tab !== 'home') { tab = 'home'; render(); }
+    else { handled = false; toast('再按一次返回键退出'); }
+    if (handled) armBack();
   });
   function buildHUD() {
     var hud = clear($('hud'));
@@ -459,7 +491,7 @@
     ]));
     hud.appendChild(h('div', { class: 'hud-exp' }, [h('b', { id: 'h-lv' }), h('div', { class: 'ebar' }, h('div', { id: 'h-exp' }))]));
     hud.appendChild(h('div', { class: 'hud-w', id: 'h-w' }));
-    hudBuilt = true;
+    hudBuilt = true; lastW = '';
   }
   var lastW = '';
   function updateHUD() {
@@ -487,10 +519,11 @@
     box.appendChild(h('div', { class: 'lv-title', text: '升级！Lv' + run.level + (run.pendingLv > 1 ? '（还有 ' + (run.pendingLv - 1) + ' 次）' : '') }));
     opts.forEach(function (c, i) {
       var sid = c.m === 1 ? c.s : 0, picked = run.picks[c.id] || 0;
-      box.appendChild(h('button', { class: 'lvcard' + (c.X ? ' gold' : '') + (c.m === 1 && c.sub === 0 ? ' neww' : ''), onclick: function () { pickCard(i); } }, [
+      var risky = (c.H && c.H.length) || /InstantDeathRisk|DeathCountDown|DeathTrade/.test(c.fx || '');
+      box.appendChild(h('button', { class: 'lvcard' + (c.X ? ' gold' : '') + (c.m === 1 && c.sub === 0 ? ' neww' : '') + (risky ? ' risk' : ''), onclick: function () { pickCard(i); } }, [
         sid ? R.icon(sid, 34) : h('div', { class: 'gen-ico', text: '✦' }),
         h('div', { class: 'grow' }, [
-          h('div', { class: 'row-sb' }, [h('b', { text: cardTitle(c) }), h('small', { text: (sid ? wname(sid) : '通用') + (c.k && c.k < 99 ? ' ' + picked + '/' + c.k : '') })]),
+          h('div', { class: 'row-sb' }, [h('b', { text: cardTitle(c) }), h('small', { text: (risky ? '有代价 · ' : '') + (sid ? wname(sid) : '通用') + (c.k && c.k < 99 ? ' ' + picked + '/' + c.k : '') })]),
           h('div', { class: 'desc', text: cardDesc(c) })
         ])
       ]));
@@ -559,7 +592,8 @@
       dmgTable(run),
       h('div', { class: 'chips-row' }, [pill('coin', g.coin), pill('tp', g.techPoint), pill('ore', g.tiOre), g.diamond ? pill('dia', g.diamond) : null, h('span', { class: 'pill', text: '图纸 ' + g.design }), h('span', { class: 'pill', text: '冒险经验 ' + g.exp })]),
       g.gradeUps.length ? h('div', { class: 'small hl', text: '冒险等级提升到 ' + P.grade + '！' }) : null,
-      g.chips.length ? h('div', { class: 'inv' }, g.chips.map(function (c) { return chipCard(c, null, true); })) : h('div', { class: 'small', text: '没有掉芯片（进度不到 1/3）' }),
+      g.chips.length ? h('div', { class: 'inv' }, g.chips.map(function (c) { return chipCard(c, null, true); })) : h('div', { class: 'small', text: g.trimmed ? '这局掉的芯片比较弱，已被自动分解' : '没有掉芯片（进度不到 1/3）' }),
+      g.trimmed ? h('div', { class: 'small', text: '芯片超过 ' + M.CHIP_CAP + ' 个，已自动分解最弱的 ' + g.trimmed.n + ' 个（没装备的），得 ' + fmt(g.trimmed.coin) + ' 金币和图纸' }) : null,
       h('div', { class: 'btnrow' }, [
         h('button', { class: 'btn', onclick: function () { exitBattle(); } }, '返回'),
         h('button', { class: 'btn ghost', onclick: function () { exitBattle(); startBattle(res.win && run.ch < 300 ? run.ch + 1 : run.ch); } }, res.win ? '下一章' : '再来一次')
@@ -572,7 +606,6 @@
     loop.run = null; $('battle').hidden = true; $('pause').hidden = true; $('lvup').hidden = true;
     document.body.classList.remove('in-battle');
     wake(false);
-    if (GT.PWA && history.state && history.state.gtBattle) { ignorePop = true; try { history.back(); } catch (e) { ignorePop = false; } }
     render();
   }
 
@@ -600,9 +633,11 @@
   // ---------- 启动 ----------
   UI.boot = function () {
     D = GT.D;
-    var loc = loadLocal();
-    P = loc ? M.fix(loc) : M.newProfile();
-    if (P.K) for (var k in P.K) M.K[k] = P.K[k];
+    var loc = loadLocal(), broken = false;
+    P = null;
+    if (loc) { try { P = M.fix(loc); keepCopy('_bak', Store.raw); } catch (e) { broken = true; keepCopy('_bad', Store.raw); } }
+    if (!P) P = M.newProfile();
+    M.applyK(P.K || {});
     viewCh = P.chapter;
     R.setup($('cv'));
     window.addEventListener('resize', function () { R.resize(); });
@@ -610,10 +645,16 @@
     var hot = window.claude && window.claude.hot;
     if (hot && hot.data) { if (hot.data.tab) tab = hot.data.tab; if (hot.data.viewCh) viewCh = hot.data.viewCh; }
     if (hot && hot.snapshot) try { hot.snapshot(function () { return { tab: tab, viewCh: viewCh }; }); } catch (e) { }
-    render();
+    try { render(); }
+    catch (e) { broken = true; keepCopy('_bad', Store.raw); P = M.newProfile(); M.applyK({}); tab = 'home'; viewCh = 1; render(); }
+    if (broken) setTimeout(function () { toast('旧存档读不出来，已另存一份备份并重新开始'); }, 800);
     requestAnimationFrame(frame);
+    if (GT.PWA) {
+      if (navigator.serviceWorker && navigator.serviceWorker.ready) navigator.serviceWorker.ready.then(function () { Store.offline = true; setCloud(Store.state); }, function () { Store.noSW = true; setCloud(Store.state); });
+      else Store.noSW = true;
+    }
     initRemote();
     setInterval(function () { if (!loop.run) renderTop(); }, 30000);
-    if (!loc) setTimeout(function () { toast('欢迎！先打第 1 章，打完会掉芯片和资源。'); }, 600);
+    if (!loc && !broken) setTimeout(function () { toast('欢迎！先打第 1 章，打完会掉芯片和资源。'); }, 600);
   };
 })(GT);

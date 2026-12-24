@@ -192,13 +192,15 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
       critRate: 0, critDmg: 0, debuffDur: this.meta.debuffDur || 0, bonusOption: 0, bonusSkillOption: 0,
       doubleAttack: 0, divided: false, halfOpts: false, pushOnLevel: 0, nextDmg: 0, nextDmgChance: 0, nextDmgMul: 0,
       cdOnHurt: null, cdBuffT: 0, cdBuffP: 0, superRegen: null, deathCountdown: 0, deathCdT: 0,
-      critInBH: 0, preferBH: false, healOnUp: this.meta.healOnUp || 0
+      critInBH: 0, preferBH: false, healOnUp: this.meta.healOnUp || 0,
+      tcb: {}, hitSplit: 0
     };
     if (this.meta.typeBonus) for (var k in this.meta.typeBonus) this.g.type[k] = (this.g.type[k] || 0) + this.meta.typeBonus[k];
     this.g.allDmg += (this.meta.allSkillDmg || 0);
     this.unlocked = {}; var uc = this.meta.unlockCards || [];
     for (var i = 0; i < uc.length; i++) this.unlocked[uc[i]] = true;
     this.replace = this.meta.replace || {};
+    this.replaced = {}; for (var rk in this.replace) this.replaced[rk] = true;   // 无人机品质把旧卡换成新卡：旧卡不再出现
     this.buildTimeline();
     this.cardIndex();
     // 开局武器
@@ -211,8 +213,8 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
     // 芯片带来的局内 buff
     GT.applyTowerBuffs && GT.applyTowerBuffs(this, this.meta.chipBuffs || []);
     this.stars = 0;
-    this.startOpts = this.meta.initialSelect || 0;
-    if (this.startOpts) { this.pendingLv++; this.initialPick = this.startOpts; }
+    this.startOpts = Math.max(0, Math.min(5, Math.round(this.meta.initialSelect || 0)));
+    if (this.startOpts) this.pendingLv += this.startOpts;
     this.log = [];
   }
   GT.Run = Run;
@@ -327,14 +329,8 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
   };
   Run.prototype.openChoice = function () {
     var n = this.g.options;
-    if (this.initialPick) { n = this.initialPick; this.initialPick = 0; }
     if (this.g.halfOpts) n = 2;
-    if (this.g.bonusOption && this.rng.chance(this.g.bonusOption)) n++;
     this.choice = { opts: this.rollOptions(n) };
-    if (this.g.bonusSkillOption) {
-      var hasSkill = this.choice.opts.some(function (c) { return c.sub === 0 && c.m === 1; });
-      if (hasSkill && this.rng.chance(this.g.bonusSkillOption)) { var extra = this.rollOptions(n + 1); for (var i = 0; i < extra.length; i++) if (this.choice.opts.indexOf(extra[i]) < 0) { this.choice.opts.push(extra[i]); break; } }
-    }
     if (this.opts.auto) { this.choose(this.autoPick(this.choice.opts)); }
   };
   Run.prototype.autoPick = function (opts) {
@@ -356,7 +352,13 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
     if (!this.choice) return;
     var c = this.choice.opts[i];
     this.choice = null;
-    if (c) this.applyCard(c);
+    if (c) {
+      this.applyCard(c);
+      var extra = 0;
+      if (this.g.bonusOption && this.rng.chance(this.g.bonusOption)) extra++;
+      if (c.m === 1 && c.sub === 0 && this.g.bonusSkillOption && this.rng.chance(this.g.bonusSkillOption)) extra++;
+      if (extra && this.pendingLv < 12) { this.pendingLv += extra; this.texts.push({ x: 0, y: 2.2, s: '额外选择 +' + extra, life: 1.2, color: '#ffd23f', big: true }); }
+    }
     this.pendingLv--;
     if (this.g.healOnUp) this.heal(this.tower.maxHp * this.g.healOnUp / 100);
     if (this.g.pushOnLevel) this.pushAll(this.g.pushOnLevel * 2);
@@ -373,6 +375,7 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
       w.applyParams(c.p); w.applyParams(c.p2);
       if (c.last) w.buffKey = c.last;
       GT.runEffects(this, w, c.fx, c);
+      if (GT.CARD_FX && GT.CARD_FX[c.id]) GT.CARD_FX[c.id](this, w);
       w.recalc();
     } else {
       GT.runEffects(this, null, c.fx, c);
@@ -405,7 +408,8 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
 
   // ---------- 经验 / 升级 ----------
   Run.prototype.gainExp = function (v) {
-    this.exp += v * (1 + this.g.expRate);
+    if (!(v > 0) || !isFinite(v) || this.over) return;
+    this.exp += v * (1 + Math.max(-0.9, this.g.expRate));
     var D = GT.D;
     while (this.exp >= this.expNeed && this.level < D.exp.length) {
       this.exp -= this.expNeed; this.level++;
@@ -450,6 +454,7 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
   // ---------- 主循环 ----------
   Run.prototype.update = function (dt) {
     if (this.over || this.choice) return;
+    if (this.pendingLv > 0) { this.openChoice(); if (this.choice) return; }
     this.t += dt;
     var tw = this.tower;
     // 刷怪
@@ -564,6 +569,7 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
         if (e.boss && e.summon) stopAt = 7.5;
         if (e.mv === 'move_boss_caster') stopAt = 7;
         if (e.mv === 'move_boss_barrier') stopAt = 6;
+        if (stopAt && (e.x < C.XMIN + 0.6 || e.x > C.XMAX - 0.6 || e.y < C.YMIN + 0.6 || e.y > C.YMAX - 0.6)) stopAt = 0;
         if (e.spinner || (e.spinLater && e.t > 6)) {
           var tx2 = -uy, ty2 = ux;
           mx = tx2 * sp * 1.2 + ux * sp * 0.25; my = ty2 * sp * 1.2 + uy * sp * 0.25;
@@ -583,6 +589,7 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
       if (e.kb > 0) { e.kb -= dt; mx += e.kbx; my += e.kby; }
       e.x += mx * dt; e.y += my * dt;
       if (e.y > C.YMAX + 6) e.y = C.YMAX + 6;
+      if (!e.formation) { if (e.x > C.XMAX + 6) e.x = C.XMAX + 6; else if (e.x < C.XMIN - 6) e.x = C.XMIN - 6; if (e.y < C.YMIN - 8) e.y = C.YMIN - 8; }
       // 远程攻击
       if ((e.caster || e.mv === 'move_boss_caster') && d < 7.6 && db.stun <= 0) {
         e.atkT -= dt;
@@ -633,8 +640,10 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
       if (g.deathRisk) { if (this.rng.chance(g.deathRisk)) { tw.hp = 0; this.die(); } return; }
       v *= tw.dmgTaken;
     }
+    if (!(v > 0)) return;
     var before = tw.hp;
     tw.hp -= v; tw.flash = 0.15;
+    if (tw.hp !== tw.hp) tw.hp = 0;
     var pct = v / tw.maxHp;
     GT.onTowerHurt && GT.onTowerHurt(this, pct, before);
     if (g.stunOnHurt) for (var i = 0; i < this.enemies.length; i++) { var e = this.enemies[i]; if (!e.antiStun) e.db.stun = Math.max(e.db.stun, g.stunOnHurt); }
@@ -683,25 +692,26 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
 
   // 找目标
   Run.prototype.nearest = function (x, y, maxD, exclude) {
-    var best = null, bd = maxD ? maxD * maxD : 1e9, es = this.enemies;
+    var best = null, bd = maxD ? maxD * maxD : 1e9, es = this.enemies, vz = this.viewZoom();
     for (var i = 0; i < es.length; i++) {
       var e = es[i];
       if (!e.alive || e.ph || (exclude && exclude[e.id])) continue;
-      if (e.y > C.YMAX + 0.5 || e.x < C.XMIN - 1 || e.x > C.XMAX + 1) continue;
+      if (e.y > C.YMAX * vz + 0.5 || e.x < C.XMIN * vz - 1 || e.x > C.XMAX * vz + 1) continue;
       var d = dist2(x, y, e.x, e.y);
       if (d < bd) { bd = d; best = e; }
     }
     return best;
   };
+  Run.prototype.viewZoom = function () { return Math.max(0.6, Math.min(1.5, 1 + (this.g.vision || 0))); };
   Run.prototype.randomEnemy = function (onScreen) {
-    var list = [];
-    for (var i = 0; i < this.enemies.length; i++) { var e = this.enemies[i]; if (e.alive && !e.ph && (!onScreen || (e.y < C.YMAX && e.x > C.XMIN && e.x < C.XMAX))) list.push(e); }
+    var list = [], vz = this.viewZoom();
+    for (var i = 0; i < this.enemies.length; i++) { var e = this.enemies[i]; if (e.alive && !e.ph && (!onScreen || (e.y < C.YMAX * vz && e.x > C.XMIN * vz && e.x < C.XMAX * vz))) list.push(e); }
     return list.length ? this.rng.pick(list) : null;
   };
   Run.prototype.densest = function () {
     var best = null, bc = -1, es = this.enemies;
     for (var i = 0; i < es.length; i += Math.max(1, Math.floor(es.length / 40))) {
-      var e = es[i]; if (!e.alive || e.y > C.YMAX) continue;
+      var e = es[i]; if (!e.alive || e.y > C.YMAX * this.viewZoom()) continue;
       var c = 0;
       for (var j = 0; j < es.length; j++) if (es[j].alive && dist2(e.x, e.y, es[j].x, es[j].y) < 4) c++;
       if (c > bc) { bc = c; best = e; }

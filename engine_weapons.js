@@ -42,8 +42,8 @@
   Weapon.prototype.recalc = function () {
     var f = this.def.f, m = this.m, st = this.st, g = this.run.g;
     st.freq = f[3] || 0.2;
-    st.cdBase = 1 / st.freq;
-    st.count = Math.max(1, Math.round((f[8] || 1) + m.count));
+    st.cdBase = 1 / st.freq + (this.cdAdd || 0);
+    st.count = Math.max(1, Math.round((f[8] || 1) + m.count)) * (this.f.doubleCount ? 2 : 1);
     st.pen = (f[10] === null || f[10] === undefined ? 1 : f[10]) + m.pen;
     st.scale = (f[5] || 1) * Math.max(0.2, 1 + m.size);
     st.area = (f[6] || 1) * Math.max(0.2, 1 + m.size + (g.explode || 0));
@@ -103,7 +103,7 @@
     if (res !== undefined) {
       if (res > 0 && run.tbResistIgnore && run.rng.chance(run.tbResistIgnore)) { } else v *= (1 - res);
     }
-    if (e.db.vuln > 0) v *= 1 + e.db.vulnP * Math.max(1, e.db.vulnS) * (1 + (run.tbVulnBonus || 0));
+    if (e.db.vuln > 0) v *= 1 + (e.db.vulnP + (run.tbVulnBonus || 0)) * Math.max(1, e.db.vulnS);
     if (e.db.fragS > 0 && type === 'Gunfire') v *= 1 + 0.3 * e.db.fragS * (1 + (run.tbFragBonus || 0));
     if (e.prot) v *= 0.5;
     if (e.paladin && e.palT > 0) v *= 0.4;
@@ -121,9 +121,11 @@
       if (run.tbCritHigh && e.hp >= e.maxHp) cr += run.tbCritHigh;
       if (run.tbCritDebuff && (e.db.slow > 0 || e.db.stun > 0 || e.db.vuln > 0 || e.db.burn.length)) cr += run.tbCritDebuff;
       if (g.critInBH && e.inBH) cr += g.critInBH;
-      if (o.w && o.w.f.typeCrit) cr += o.w.f.typeCrit;
+      var tcb = g.tcb[type]; if (tcb && tcb.until > run.t) cr += tcb.p;
+      if (o.w && o.w.f.critVsBurn && e.db.burn.length) cr += o.w.f.critVsBurn;
       if (o.crit || run.rng.next() * 100 < cr) {
         crit = true;
+        if (o.w && o.w.f.critBuffs) trigCritBuff(run, o.w, 'crit');
         var cd = (tw.critDmg + g.critDmg) / 100;
         if (o.w && o.w.f.doubleCrit) cd *= o.w.f.doubleCrit[2];
         v *= cd;
@@ -131,16 +133,20 @@
       }
     }
     if (run.tbDebuffExtra && (e.db.slow > 0 || e.db.stun > 0 || e.db.vuln > 0 || e.db.burn.length || e.db.decay > 0)) v += Math.min(e.maxHp * run.tbDebuffExtra[0] / 100, amount * run.tbDebuffExtra[1] / 100);
-    if (g.divided && !o.dot) v *= 0.5;
+    if (run.tbRepel && !o.dot && !e.immuneCC && !e.formation && e.hp > e.maxHp * run.tbRepel[1] && run.rng.chance(run.tbRepel[0])) { e.x = e.baseX; e.y = e.baseY; }
     if (!(v > 0) || !isFinite(v)) { if (!isFinite(v) && v > 0) v = e.hp; else return 0; }
     e.hp -= v; e.flash = 0.08;
     if (o.w) { var key = o.w.base; run.dmgDone[key] = (run.dmgDone[key] || 0) + v; }
     if (o.kb && !e.immuneCC) { var kx = o.kb[2], ky = o.kb[3], kl = Math.sqrt(kx * kx + ky * ky) || 1; e.kb = o.kb[1]; e.kbx = kx / kl * o.kb[0]; e.kby = ky / kl * o.kb[0]; }
     if (run.texts.length < 70 && (crit || v > e.maxHp * 0.05 || run.rng.chance(0.25))) run.texts.push({ x: e.x + run.rng.range(-0.2, 0.2), y: e.y + e.r, s: GT.fmt(v), life: 0.55, color: crit ? '#ffd23f' : (o.color || '#ffffff'), big: crit });
     if (e.hp <= 0) run.kill(e, o.w);
-    if (g.divided && !o.dot && e.alive) { e.hp -= v; if (e.hp <= 0) run.kill(e, o.w); }
     return v;
   };
+  // 步枪触发的“某类伤害暴击率”增益
+  function trigCritBuff(run, w, ev) {
+    var L = w.f.critBuffs;
+    for (var i = 0; i < L.length; i++) if (L[i].on === ev) run.g.tcb[L[i].type] = { p: L[i].p, until: run.t + L[i].dur };
+  }
 
   // 减益
   GT.applyDebuff = function (run, e, kind, a, b, w) {
@@ -166,7 +172,20 @@
 
   // 通用命中处理（子弹/范围共用）
   function onHitCommon(run, w, e, dmg, o) {
+    var sp = run.g.hitSplit;
+    if (sp && !o.dot && !o._part) {
+      o._part = true;
+      var d = onHitOnce(run, w, e, dmg * sp, o);
+      if (e.alive) d += onHitOnce(run, w, e, dmg * sp, o);
+      o._part = false;
+      return d;
+    }
+    return onHitOnce(run, w, e, dmg, o);
+  }
+  function onHitOnce(run, w, e, dmg, o) {
     var st = w.st, f = w.f, p = w.params, rng = run.rng;
+    if (f.hitFire || f.rotLaser) w.hitN = (w.hitN || 0) + 1;
+    if (f.critBuffs) trigCritBuff(run, w, 'hit');
     var dealt = GT.hit(run, e, dmg, o);
     if (st.slow > 0 && st.dbDur > 0) GT.applyDebuff(run, e, 'slow', st.dbDur, st.slow, w);
     if (w.buffKey === 'grenade_stun' && p.stunTime) GT.applyDebuff(run, e, 'stun', p.stunTime, 0, w);
@@ -176,8 +195,10 @@
     if (f.burnOnHit && rng.chance(f.burnOnHit)) GT.applyDebuff(run, e, 'burn', p.burnDuration || 2.1, w.baseDmg() * (p.burnDamagePercent || 0.2), w);
     if (f.decayOnHit && rng.chance(f.decayOnHit)) GT.applyDebuff(run, e, 'decay', { max: p.decayMaxLayer || 2, dur: Math.min(p.decayDuration || 2.1, 9999), dmg: w.baseDmg() * (p.decayDamagePercent || p.decayDamageRatio || 0.2) }, 0, w);
     if (f.overOnHit && rng.chance(f.overOnHit * (w.charged > 0 ? 2 : 1))) GT.applyDebuff(run, e, 'over', p.overLoadDuration || p.overloadTime || 0.5, 0, w);
-    if (f.fragOnHit && rng.chance(f.fragOnHit[0])) GT.applyDebuff(run, e, 'frag', f.fragOnHit[1] || 1);
+    if (f.fragOnHit && rng.chance(f.fragOnHit[0] + (f.fragPerPen || 0) * (o.penHit || 0))) GT.applyDebuff(run, e, 'frag', f.fragOnHit[1] || 1);
     if (f.fragAlways) GT.applyDebuff(run, e, 'frag', 1);
+    if (f.fragCharged && w.charged > 0 && rng.chance(f.fragCharged)) GT.applyDebuff(run, e, 'frag', 1);
+    if (f.fragKill && e.alive && e.db.fragS > 0 && !e.boss && rng.chance(f.fragKill)) run.kill(e, w);
     if (f.pctFragile && e.db.fragS > 0) GT.hit(run, e, e.hp * f.pctFragile, { type: w.type, w: w, noCrit: true, dot: true });
     if (f.odrawOnOverload && e.db.over > 0 && rng.chance(f.odrawOnOverload)) GT.applyDebuff(run, e, 'odraw', w.baseDmg() * 0.5, 0, w);
     if (f.stunChance && rng.chance(f.stunChance[0])) GT.applyDebuff(run, e, 'stun', f.stunChance[1], 0, w);
@@ -195,24 +216,51 @@
   GT.onHitCommon = onHitCommon;
 
   // ================= 子弹 =================
+  var SHOT_SOFT = 900, SHOT_HARD = 1800, FIRE_MAX = 220;
   function shot(run, w, o) {
+    if (run.shots.length >= SHOT_HARD || (run.shots.length >= SHOT_SOFT && (o.gen || o.sub))) return { hits: {}, dead: true };
     var s = { k: o.k || 'bullet', x: o.x, y: o.y, vx: o.vx, vy: o.vy, r: o.r || 0.1, dmg: o.dmg, w: w, pen: o.pen === undefined ? 1 : o.pen,
       hits: {}, dist: 0, maxDist: o.maxDist || 20, bounceWall: o.bounceWall || 0, bounceE: o.bounceE || 0, bounceDist: o.bounceDist || 6,
       split: o.split || 0, gen: o.gen || 0, color: o.color, kb: o.kb, explode: o.explode, back: o.back, life: o.life || 6, sub: o.sub, edgeSplit: o.edgeSplit || 0,
-      perPen: o.perPen, penHit: 0, spin: o.spin, reverse: o.reverse, homing: o.homing, super: o.super };
+      perPen: o.perPen, penHit: 0, spin: o.spin, reverse: o.reverse, homing: o.homing, super: o.super,
+      vol: o.vol, grow: o.grow, ext: o.ext, r0: o.r || 0.1, md0: o.maxDist || 20 };
     run.shots.push(s);
     return s;
   }
   GT.shot = shot;
   function inField(x, y, m) { m = m || 0; return x > C.XMIN - m && x < C.XMAX + m && y > C.YMIN - m && y < C.YMAX + m; }
 
+  var GRID = { cs: 1.25, x0: C.XMIN - 4, y0: C.YMIN - 4, nx: Math.ceil((C.XMAX - C.XMIN + 8) / 1.25), ny: Math.ceil((C.YMAX - C.YMIN + 8) / 1.25), cells: [], out: [], maxR: 0.5 };
+  function buildGrid(run) {
+    var es = run.enemies, G = GRID, n = G.nx * G.ny, cells = G.cells, i;
+    for (i = 0; i < n; i++) { if (cells[i]) cells[i].length = 0; else cells[i] = []; }
+    G.out.length = 0; G.maxR = 0.5;
+    for (i = 0; i < es.length; i++) {
+      var e = es[i]; if (!e.alive) continue;
+      if (e.r > G.maxR) G.maxR = e.r;
+      var cx = Math.floor((e.x - G.x0) / G.cs), cy = Math.floor((e.y - G.y0) / G.cs);
+      if (cx < 0 || cy < 0 || cx >= G.nx || cy >= G.ny || cx !== cx || cy !== cy) G.out.push(e); else cells[cy * G.nx + cx].push(e);
+    }
+  }
+  // 取 (x,y) 附近、可能在 r 范围内的敌人，放进 buf
+  function nearby(x, y, r, buf) {
+    var G = GRID, R = r + G.maxR + 0.3, k;
+    buf.length = 0;
+    var x0 = Math.floor((x - R - G.x0) / G.cs), x1 = Math.floor((x + R - G.x0) / G.cs), y0 = Math.floor((y - R - G.y0) / G.cs), y1 = Math.floor((y + R - G.y0) / G.cs);
+    if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 >= G.nx) x1 = G.nx - 1; if (y1 >= G.ny) y1 = G.ny - 1;
+    for (var cy = y0; cy <= y1; cy++) for (var cx = x0; cx <= x1; cx++) { var c = G.cells[cy * G.nx + cx]; for (k = 0; k < c.length; k++) buf.push(c[k]); }
+    for (k = 0; k < G.out.length; k++) buf.push(G.out[k]);
+    return buf;
+  }
+  var BUF_SHOT = [], BUF_ORB = [], BUF_JET = [];
   GT.updateShots = function (run, dt) {
+    buildGrid(run);
     var shots = run.shots, maxSub = 1;
     for (var q = 0; q < shots.length; q++) { var sp = Math.sqrt(shots[q].vx * shots[q].vx + shots[q].vy * shots[q].vy) * dt; if (sp > 0.45) maxSub = Math.max(maxSub, Math.min(6, Math.ceil(sp / 0.45))); }
     for (var k = 0; k < maxSub; k++) updateShotsStep(run, dt / maxSub);
   };
   function updateShotsStep(run, dt) {
-    var es = run.enemies, shots = run.shots;
+    var es, shots = run.shots;
     for (var i = shots.length - 1; i >= 0; i--) {
       var s = shots[i];
       var mv = Math.sqrt(s.vx * s.vx + s.vy * s.vy) * dt;
@@ -237,6 +285,7 @@
       if (s.homing && s.homing.alive) { var hx = s.homing.x - s.x, hy = s.homing.y - s.y, hl = Math.sqrt(hx * hx + hy * hy) || 1, sp2 = Math.sqrt(s.vx * s.vx + s.vy * s.vy); s.vx += (hx / hl * sp2 - s.vx) * Math.min(1, dt * 6); s.vy += (hy / hl * sp2 - s.vy) * Math.min(1, dt * 6); }
       // 命中
       var w = s.w, removed = false;
+      es = nearby(s.x, s.y, s.r, BUF_SHOT);
       for (var j = 0; j < es.length; j++) {
         var e = es[j];
         if (!e.alive || e.ph || s.hits[e.id]) continue;
@@ -245,12 +294,15 @@
         s.hits[e.id] = 1;
         var dmg = s.dmg;
         if (s.perPen) dmg *= 1 + Math.min(s.perPen[1], s.penHit * s.perPen[0]);
-        onHitCommon(run, w, e, dmg, { type: w.type, w: w, color: s.color, kb: s.kb ? [s.kb[0], s.kb[1], s.vx, s.vy] : null });
+        onHitCommon(run, w, e, dmg, { type: w.type, w: w, color: s.color, kb: s.kb ? [s.kb[0], s.kb[1], s.vx, s.vy] : null, penHit: s.penHit });
         s.penHit++;
-        if (s.explode && run.rng.chance(s.explode.p)) explodeAt(run, w, s.x, s.y, s.explode.r, s.dmg * s.explode.dmg, w.type, '#ffb347');
+        if (s.grow) s.r = Math.min(s.r0 * (1 + s.grow[1]), s.r + s.r0 * s.grow[0]);
+        if (s.ext) s.maxDist = Math.min(s.md0 * s.ext[1], s.maxDist + s.ext[0]);
+        if (s.vol && !s.vol.done) { s.vol.done = true; run.areas.push({ k: 'fire', x: e.x, y: e.y, r: 1.0, life: 3, t: 0, tk: 0.2, itv: 0.5, dmg: s.dmg * 0.5, w: w, type: w.type, burn: 1 }); }
+        if (s.explode && run.rng.chance(s.explode.p)) explodeAt(run, w, s.x, s.y, s.explode.r, s.dmg * s.explode.dmg, w.type, '#ffb347', w.f.explodePush ? { push: w.f.explodePush } : null);
         if (w.f.scatter && s.gen === 0 && !s.sub) {
           var n = w.f.scatter[0], spd2 = Math.sqrt(s.vx * s.vx + s.vy * s.vy), ba = Math.atan2(s.vy, s.vx);
-          for (var k = 0; k < n; k++) { var aa = n >= 4 ? ba + Math.PI / 4 + k * Math.PI / 2 : ba + (k ? 0.6 : -0.6); var c = shot(run, w, { x: e.x, y: e.y, vx: Math.cos(aa) * spd2, vy: Math.sin(aa) * spd2, r: s.r * (w.f.scatter[2] || 0.5) * 1.4, dmg: s.dmg * w.f.scatter[1], pen: 1, maxDist: 6, gen: 1, sub: true, color: s.color }); c.hits[e.id] = 1; }
+          for (var k = 0; k < n; k++) { var aa = n >= 4 ? ba + Math.PI / 4 + k * Math.PI / 2 : ba + (k ? 0.6 : -0.6); var c = shot(run, w, { x: e.x, y: e.y, vx: Math.cos(aa) * spd2, vy: Math.sin(aa) * spd2, r: s.r * (w.f.scatter[2] || 0.5) * 1.4, dmg: s.dmg * w.f.scatter[1], pen: 1 + (w.f.allPen || 0), maxDist: 6, gen: 1, sub: true, color: s.color }); c.hits[e.id] = 1; }
         }
         if (s.bounceE > 0) {
           var nx = run.nearest(e.x, e.y, s.bounceDist, s.hits);
@@ -294,6 +346,7 @@
   // ================= 范围（黑洞、火区、EMP 环）=================
   GT.updateAreas = function (run, dt) {
     var as = run.areas, es = run.enemies;
+    if (as.length > FIRE_MAX) { var nf = 0, q; for (q = as.length - 1; q >= 0; q--) if (as[q].k === 'fire' && ++nf > FIRE_MAX) as[q].life = 0; }
     for (var i = as.length - 1; i >= 0; i--) {
       var a = as[i];
       a.t += dt; a.life -= dt;
@@ -411,7 +464,8 @@
         var sx = o.x + Math.cos(a + Math.PI / 2) * off, sy = o.y + Math.sin(a + Math.PI / 2) * off;
         shot(run, w, { x: sx, y: sy, vx: Math.cos(a) * spd, vy: Math.sin(a) * spd, r: sup ? r * (1 + w.f.super.size) : r, dmg: sup ? dmg * (1 + w.f.super.dmg) : dmg,
           pen: st.pen + (sup ? w.f.super.pen : 0) + (w.f.chargePen && w.charged > 0 ? w.f.chargePen : 0), maxDist: 22 * (w.f.rubber ? 3 : 1), bounceWall: w.f.rubber || 0,
-          kb: st.kbF ? [st.kbF, st.kbT] : null, color: w.charged > 0 ? '#ffd23f' : (sup ? '#ff7bf0' : '#9ff3ff'), super: sup });
+          kb: st.kbF ? [st.kbF, st.kbT] : null, color: w.charged > 0 ? '#ffd23f' : (sup ? '#ff7bf0' : '#9ff3ff'), super: sup,
+          explode: w.charged > 0 ? w.f.chargeExplode : undefined });
       }
       // 弹匣
       if (w.ammo > 0) { w.ammo--; if (w.ammo <= 0) w.reload = w.params.reloadTime || 1.8; }
@@ -430,15 +484,16 @@
       var t = run.nearest(o.x, o.y, range + 1.5);
       if (!t) return false;
       var a = aimAt(o, t), volleys = 1 + (w.f.fireCount || 0);
+      if (w.f.hitFire && (w.hitN || 0) >= w.f.hitFire[0]) { w.hitN = 0; volleys += w.f.hitFire[1]; }
       for (var v = 0; v < volleys; v++) {
         (function (vi) {
           var go = function () {
-            var n = st.count, spread = 0.9, dmg = w.baseDmg();
+            var n = st.count, spread = 0.9, dmg = w.baseDmg(), vol = w.f.fireFirst ? { done: false } : null;
             for (var i = 0; i < n; i++) {
               var aa = a + (n > 1 ? (i / (n - 1) - 0.5) * spread : 0) + run.rng.range(-0.04, 0.04);
               var sp = 14 * run.rng.range(0.9, 1.1);
               shot(run, w, { k: 'pellet', x: o.x, y: o.y, vx: Math.cos(aa) * sp, vy: Math.sin(aa) * sp, r: 0.09 * st.scale, dmg: dmg, pen: st.pen, maxDist: range,
-                kb: st.kbF ? [st.kbF, st.kbT] : null, bounceE: w.f.bounce ? w.f.bounce[1] : 0, bounceDist: w.f.bounce ? w.f.bounce[0] : 6, explode: w.f.explode, perPen: w.f.perPen, color: '#ffe27a' });
+                kb: st.kbF ? [st.kbF, st.kbT] : null, bounceE: w.f.bounce ? w.f.bounce[1] : 0, bounceDist: w.f.bounce ? w.f.bounce[0] : 6, explode: w.f.explode, perPen: w.f.perPen, color: '#ffe27a', vol: vol });
             }
             if (w.f.backfire) {
               var bn = Math.max(1, Math.round(n * w.f.backfire[0]));
@@ -458,12 +513,13 @@
       var run = w.run, o = w.origin(), st = w.st;
       var t = run.nearest(o.x, o.y, 24);
       if (!t) return false;
-      var n = st.count, dmg = w.baseDmg(), travel = 14 + (w.params.extraBulletTravleDistance || 0) + (w.f.rangeAdd || 0);
+      var n = st.count, dmg = w.baseDmg(), travel = (14 + (w.params.extraBulletTravleDistance || 0) + (w.f.rangeAdd || 0)) * (1 + (w.f.rangeMul || 0));
       var used = {};
+      if (w.f.critBuffs) trigCritBuff(run, w, 'fire');
       for (var i = 0; i < n; i++) {
         var tg = i === 0 ? t : (run.nearest(o.x, o.y, 24, used) || t); used[tg.id] = 1;
         var a = aimAt(o, tg) + (i ? run.rng.range(-0.05, 0.05) : 0);
-        shot(run, w, { k: 'rifle', x: o.x, y: o.y, vx: Math.cos(a) * 34, vy: Math.sin(a) * 34, r: 0.12 * st.scale, dmg: dmg, pen: 99999, maxDist: travel, edgeSplit: w.f.edgeSplit || 0, color: '#ffffff' });
+        shot(run, w, { k: 'rifle', x: o.x, y: o.y, vx: Math.cos(a) * 34, vy: Math.sin(a) * 34, r: 0.12 * st.scale, dmg: dmg, pen: 99999, maxDist: travel, edgeSplit: w.f.edgeSplit || 0, color: '#ffffff', grow: w.f.growPen, ext: w.f.hitExtend });
       }
       return true;
     }
@@ -475,7 +531,7 @@
       var run = w.run, o = w.origin(), st = w.st;
       var t = run.nearest(o.x, o.y, 20);
       if (!t) return false;
-      var n = st.count * (w.f.doubleCount ? 2 : 1), dmg = w.baseDmg(), used = {};
+      var n = st.count, dmg = w.baseDmg(), used = {};
       var wd = 0.07 * st.scale, life = 0.35 * Math.max(1, st.dur);
       for (var i = 0; i < n; i++) {
         var tg = i === 0 ? t : (run.nearest(o.x, o.y, 20, used) || run.randomEnemy(true) || t); used[tg.id] = 1;
@@ -485,11 +541,13 @@
           for (var s = -1; s <= 1; s += 2) fireBeam(run, w, o.x, o.y, a + s * 0.5, dmg * w.f.deflected[1], { wd: wd * 0.7, life: life, reflect: w.f.deflectRef || 0, deflect: true, color: '#b48bff' });
         }
       }
-      if (w.f.sweep) {
-        for (var k = 0; k < w.f.sweep[1]; k++) {
-          var sa = aimAt(o, t) - (w.f.sweep[0] * Math.PI / 180) / 2;
+      var nSweep = w.f.sweep ? w.f.sweep[1] : 0, arc = (w.f.sweep ? w.f.sweep[0] : 90) * Math.PI / 180;
+      if (w.f.rotLaser && (w.hitN || 0) >= w.f.rotLaser[0]) { w.hitN = 0; nSweep += w.f.rotLaser[1]; }
+      if (nSweep > 0) {
+        for (var k = 0; k < nSweep; k++) {
+          var sa = aimAt(o, t) - arc / 2 + k * 0.35;
           var dur = 1.0 * (1 + w.m.durPct + (w.m.dur > 0 ? w.m.dur : 0));
-          run.beams.push({ x1: o.x, y1: o.y, x2: o.x, y2: o.y, ang: sa, len: 24, sweep: (w.f.sweep[0] * Math.PI / 180) / dur * (w.f.sweepBack ? 2 : 1), back: w.f.sweepBack, wd: wd * 0.8, life: dur, life0: dur, t: 0, tk: 0, w: w, dmg: dmg * 0.25, color: '#ff7bf0' });
+          run.beams.push({ x1: o.x, y1: o.y, x2: o.x, y2: o.y, ang: sa, len: 24, sweep: arc / dur * (w.f.sweepBack ? 2 : 1), back: w.f.sweepBack, wd: wd * 0.8, life: dur, life0: dur, t: 0, tk: 0, w: w, dmg: dmg * 0.25, color: '#ff7bf0' });
         }
       }
       return true;
@@ -513,6 +571,7 @@
     }
   };
   function throwGrenade(run, w, x, y, tx, ty, scale, jump) {
+    if (run.shots.length >= SHOT_HARD) return;
     var d = Math.sqrt(dist2(x, y, tx, ty)) || 0.1, sp = 9 * (1 + (w.params.moveSpeed || 0) / 10) * (1 + w.m.speed);
     run.shots.push({ k: 'grenade', x: x, y: y, sx: x, sy: y, tx: tx, ty: ty, vx: (tx - x) / d * sp, vy: (ty - y) / d * sp, tt: d / sp, tl: 0, w: w, scale: scale, jump: jump, r: 0.15, dist: 0, life: 9 });
   }
@@ -567,7 +626,7 @@
     fire: function (w) {
       var run = w.run, o = w.origin(), st = w.st;
       if (!run.enemies.length) return false;
-      var n = st.count * (w.f.doubleCount ? 2 : 1);
+      var n = st.count;
       for (var i = 0; i < n; i++) {
         var cx = o.x, cy = o.y;
         if (w.f.randomCenter) { var re = run.randomEnemy(true); if (re) { cx = re.x; cy = re.y; } }
@@ -590,8 +649,12 @@
         a.hit[e.id] = 1;
         onHitCommon(run, w, e, base * a.factor, { type: 'Electric', w: w, color: '#8ab4ff', kb: w.f.empKb ? [3, 0.15, e.x - a.x, e.y - a.y] : null });
         a.factor *= Math.max(0.3, dec);
-        if (w.f.bounceOrb) { }
       }
+    }
+    if (w.f.bounceOrb) for (var q = 0; q < run.shots.length; q++) {
+      var ob = run.shots[q]; if (ob.k !== 'orb' || ob.fixed) continue;
+      var od = Math.sqrt(dist2(a.x, a.y, ob.x, ob.y)) || 1;
+      if (Math.abs(od - a.r) < 0.4) { var osp = Math.sqrt(ob.vx * ob.vx + ob.vy * ob.vy); ob.vx = (ob.x - a.x) / od * osp; ob.vy = (ob.y - a.y) / od * osp; }
     }
     if (w.f.pushBH) for (var b = 0; b < run.areas.length; b++) { var bh = run.areas[b]; if (bh.k === 'bh' && Math.abs(Math.sqrt(dist2(a.x, a.y, bh.x, bh.y)) - a.r) < 0.5) { var dd = Math.sqrt(dist2(a.x, a.y, bh.x, bh.y)) || 1; bh.x += (bh.x - a.x) / dd * 0.8; bh.y += (bh.y - a.y) / dd * 0.8; } }
   }
@@ -606,11 +669,12 @@
     }
   };
   function launchJet(run, w, x, y, scale, i, mini) {
+    if (run.shots.length >= SHOT_HARD || (mini && run.shots.length >= SHOT_SOFT)) return;
     var t = run.randomEnemy(true) || run.nearest(x, y, 30);
     var a = t ? Math.atan2(t.y - y, t.x - x) : Math.PI / 2 + run.rng.range(-0.6, 0.6);
     a += (i || 0) * 0.15;
     var sp = 8.5 * (1 + w.m.speed + (w.f.jetSpeed || 0));
-    run.shots.push({ k: 'jet', x: x, y: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, r: 0.42 * w.st.scale * scale * (mini ? 0.6 : 1), w: w, hits: {}, life: 3.6 * (1 + (w.f.orbit ? 0.6 : 0)), dist: 0, scale: scale, mini: mini, ang0: a, t: 0, gunT: 0, bombT: 0, flameT: 0, hitN: 0, cx: x, cy: y, orbR: 1 });
+    run.shots.push({ k: 'jet', x: x, y: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, r: 0.42 * w.st.scale * scale * (mini ? 0.6 * (w.f.miniBoost ? (w.f.miniBoost[1] || 1) : 1) : 1), w: w, hits: {}, life: 3.6 * (1 + (w.f.orbit ? 0.6 : 0)), dist: 0, scale: scale, mini: mini, ang0: a, t: 0, gunT: 0, bombT: 0, flameT: 0, hitN: 0, cx: x, cy: y, orbR: 1 });
   }
   GT.launchJet = launchJet;
   function updJet(run, s, dt) {
@@ -624,7 +688,7 @@
     if (s.life <= 0 || !inField(s.x, s.y, 2)) { s.dead = true; return; }
     var dmg = w.baseDmg() * s.scale * (s.mini ? (f.miniBoost ? f.miniBoost[0] : 0.7) : 1) * (1 + Math.min(f.hitCharge ? f.hitCharge[1] : 0, s.hitN * (f.hitCharge ? f.hitCharge[0] : 0)));
     if (f.synergy) dmg *= 1 + f.synergy;
-    var es = run.enemies;
+    var es = nearby(s.x, s.y, s.r, BUF_JET);
     for (var i = 0; i < es.length; i++) {
       var e = es[i]; if (!e.alive || s.hits[e.id] || e.ph) continue;
       var rr = s.r + e.r; if (dist2(s.x, s.y, e.x, e.y) > rr * rr) continue;
@@ -642,7 +706,7 @@
     fire: function (w) {
       var run = w.run, st = w.st;
       if (!run.enemies.length) return false;
-      var n = st.count * (w.f.doubleCount ? 2 : 1);
+      var n = st.count;
       for (var i = 0; i < n; i++) {
         var t = i === 0 ? (run.densest() || run.randomEnemy(true)) : run.randomEnemy(true);
         if (!t) break;
@@ -686,11 +750,12 @@
         var e2 = es[j]; if (!e2.alive || dist2(a.x, a.y, e2.x, e2.y) > R2) continue;
         onHitCommon(run, w, e2, dmg * (a.merged ? 1 + (f.mergeBonus || 0.1) : 1), { type: 'Radiation', w: w, color: '#c86bff', dot: false });
         if (f.mergeTax && a.merged) GT.hit(run, e2, e2.maxHp * f.mergeTax, { type: 'Radiation', w: w, dot: true });
-        if (f.bhDecay) GT.applyDebuff(run, e2, 'decay', { max: p.decayMaxLayer || 1, dur: p.decayDuration || 2.1, dmg: dmg * 0.3 }, 0, w);
-        if (f.bhSlow) GT.applyDebuff(run, e2, 'slow', p.slowDuration || 1, p.slowRate || 0.5, w);
+        if (p.decayDuration) GT.applyDebuff(run, e2, 'decay', { max: p.decayMaxLayer || 1, dur: p.decayDuration || 2.1, dmg: dmg * 0.3 }, 0, w);
+        if (p.slowDuration) GT.applyDebuff(run, e2, 'slow', p.slowDuration || 1, p.slowRate || 0.5, w);
         if (f.odrawOnOverload && e2.db.over > 0 && run.rng.chance(f.odrawOnOverload)) GT.applyDebuff(run, e2, 'odraw', dmg, 0, w);
       }
     }
+    if (f.bhJet) { a.jetT = (a.jetT || 0) + dt; if (a.jetT >= f.bhJet[0]) { a.jetT = 0; explodeAt(run, w, a.x, a.y, a.r * 1.8, w.baseDmg() * a.scale * f.bhJet[1] / 100, 'Radiation', '#c86bff'); } }
     // 合并
     if (f.merge && !a.merged) {
       for (var k = 0; k < run.areas.length; k++) {
@@ -712,17 +777,21 @@
     fire: function (w) {
       var run = w.run, o = w.origin(), st = w.st;
       if (!run.enemies.length) return false;
-      for (var i = 0; i < st.count; i++) launchOrb(run, w, o.x, o.y, 1);
+      var nFix = Math.min(st.count, w.f.orbFixedN || 0), base = run.rng.range(0, 6.28);
+      for (var i = 0; i < st.count; i++) launchOrb(run, w, o.x, o.y, 1, 0, i >= st.count - nFix ? base + (i - (st.count - nFix)) / nFix * Math.PI * 2 : undefined);
       return true;
     }
   };
-  function launchOrb(run, w, x, y, scale, gen) {
-    var a = Math.PI / 2 + run.rng.range(-1.1, 1.1), sp = 3.4 * (1 + (w.f.orbSpeed || 0)) * (w.f.orbSlow ? 1 - w.f.orbSlow[0] * 5 : 1);
-    run.shots.push({ k: 'orb', x: x, y: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, r: 0.28 * w.st.scale * scale, w: w, cd: {}, life: w.st.dur * (gen ? 0.5 : 1), dist: 0, scale: scale, gen: gen || 0, t: 0, ang: a });
+  function launchOrb(run, w, x, y, scale, gen, fixAng) {
+    if (run.shots.length >= SHOT_HARD) return;
+    var a = Math.PI / 2 + run.rng.range(-1.1, 1.1), sp = 3.4 * (1 + (w.f.orbSpeed || 0)) * Math.max(0.2, 1 + (w.m.range || 0));
+    var fixed = fixAng !== undefined;
+    run.shots.push({ k: 'orb', x: x, y: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, r: 0.28 * w.st.scale * scale, w: w, cd: {}, life: w.st.dur * (gen ? 0.5 : 1), dist: 0, scale: scale, gen: gen || 0, t: 0, ang: fixed ? fixAng : a, fixed: fixed, sp0: sp, spk: 1 });
   }
+  GT.launchOrb = launchOrb;
   function updOrb(run, s, dt) {
     var w = s.w, f = w.f, p = w.params; s.t += dt;
-    if (f.orbFixed) { s.ang += dt * 1.2; var R = 4 + (s.gen ? 1.5 : 0); s.x = Math.cos(s.ang) * R; s.y = Math.sin(s.ang) * R * 0.9 + 4; }
+    if (s.fixed) { s.ang += dt * 1.2; var R = 4 + (s.gen ? 1.5 : 0); s.x = Math.cos(s.ang) * R; s.y = Math.sin(s.ang) * R * 0.9 + 4; }
     else {
       if (s.x < C.XMIN + s.r || s.x > C.XMAX - s.r) { s.vx = -s.vx; s.x = GT.clamp(s.x, C.XMIN + s.r, C.XMAX - s.r); }
       if (s.y < -1 + s.r || s.y > C.YMAX - s.r) { s.vy = -s.vy; s.y = GT.clamp(s.y, -1 + s.r, C.YMAX - s.r); }
@@ -732,7 +801,7 @@
       if (f.orbSplit && !s.gen) for (var i = 0; i < 2; i++) launchOrb(run, w, s.x, s.y, s.scale * (f.orbNoShrink ? 1 : 0.6), 1);
       return;
     }
-    var es = run.enemies, delay = p.damageDelay || 0.6, dmg = w.baseDmg() * s.scale;
+    var es = nearby(s.x, s.y, s.r + 0.2, BUF_ORB), delay = p.damageDelay || 0.6, dmg = w.baseDmg() * s.scale;
     for (var k in s.cd) { s.cd[k] -= dt; if (s.cd[k] <= 0) delete s.cd[k]; }
     for (var j = 0; j < es.length; j++) {
       var e = es[j]; if (!e.alive || e.ph || s.cd[e.id]) continue;
@@ -740,41 +809,67 @@
       s.cd[e.id] = delay;
       onHitCommon(run, w, e, dmg, { type: 'Radiation', w: w, color: '#9dff5c' });
       GT.applyDebuff(run, e, 'decay', { max: p.decayMaxLayer || 2, dur: p.decayDuration || 2.1, dmg: dmg * (p.decayDamageRatio || 0.2) }, 0, w);
-      if (f.orbSlow) GT.applyDebuff(run, e, 'slow', 0.5, f.orbSlow[1], w);
+      if (f.orbSlow && !s.fixed && e.db.over > 0) {
+        var nk = Math.max(1 - f.orbSlow[1], s.spk - f.orbSlow[0]);
+        if (nk < s.spk) { var cv = Math.sqrt(s.vx * s.vx + s.vy * s.vy) || 1, tv = s.sp0 * nk; s.vx *= tv / cv; s.vy *= tv / cv; s.spk = nk; }
+      }
     }
   }
 
   // ---- 电击枪 ----
   BEH[10018] = {
     fire: function (w) {
-      var run = w.run, o = w.origin(), st = w.st;
-      var range = 7 + (w.f.rangeAdd || 0);
-      var t = run.nearest(o.x, o.y, range);
-      if (!t) return false;
-      var strikes = Math.round((w.def.f[7] || 6) + w.m.dur), itv = 0.18 * (1 - (w.f.zapItv || 0));
-      var chain = 1 + (w.params.chainCount || 1) + (w.f.chainAdd || 0);
-      var dmgBase = w.baseDmg();
-      w.zapSame = 0; w.zapLast = null;
-      for (var i = 0; i < strikes; i++) {
-        run.areas.push({ k: 'delay', life: i * itv, t: 0, fn: function () {
-          var tg = (w.zapLast && w.zapLast.alive && Math.sqrt(dist2(o.x, o.y, w.zapLast.x, w.zapLast.y)) < range + 1) ? w.zapLast : run.nearest(o.x, o.y, range);
-          if (!tg) return;
-          if (tg === w.zapLast) w.zapSame++; else { if (!w.f.zapKeep) w.zapSame = 0; }
-          w.zapLast = tg;
-          var hit = {}, from = { x: o.x, y: o.y }, cur = tg, mul = 1 + (w.f.zapRamp ? Math.min(w.f.zapRamp, w.zapSame * 0.5) : 0) + (w.zapKillBonus || 0);
-          for (var c = 0; c < chain && cur; c++) {
-            hit[cur.id] = 1;
-            run.beams.push({ x1: from.x, y1: from.y, x2: cur.x, y2: cur.y, wd: 0.05, life: 0.12, life0: 0.12, t: 0, w: w, dmg: 0, color: '#8ab4ff', zap: true });
-            onHitCommon(run, w, cur, dmgBase * mul * (c ? 0.7 : 1), { type: 'Electric', w: w, color: '#8ab4ff', kb: w.f.zapPush ? [3, 0.12, cur.x - from.x, cur.y - from.y] : null });
-            if (w.f.zapSlow) GT.applyDebuff(run, cur, 'slow', w.f.zapSlow[1], w.f.zapSlow[0] / 100, w);
-            if (w.f.zapVuln) GT.applyDebuff(run, cur, 'vuln', 1, 0.3, w);
-            from = cur; cur = run.nearest(cur.x, cur.y, 3.5, hit);
-          }
-        } });
+      var run = w.run, o = w.origin(), st = w.st, f = w.f;
+      var range = 7 + (f.rangeAdd || 0);
+      if (!run.nearest(o.x, o.y, range)) return false;
+      var strikes = Math.max(1, Math.min(40, Math.round((w.def.f[7] || 6) + w.m.dur))), itv = 0.18 * (1 - (f.zapItv || 0));
+      var cfg = { range: range, chain: 2 + (w.params.chainCount || 0) + (f.chainAdd || 0), dmg: w.baseDmg(),
+        aoe: w.m.size >= 0.5 ? 0.9 * (1 + w.m.size) : 0, used: {} };
+      var streams = Math.max(1, Math.min(6, st.count));
+      w.zapKillBonus = 0;
+      for (var si = 0; si < streams; si++) {
+        (function (S) {
+          for (var i = 0; i < strikes; i++) run.areas.push({ k: 'delay', life: i * itv + S.idx * 0.04, t: 0, fn: function () { zapStrike(run, w, o, S, cfg); } });
+        })({ last: null, same: 0, idx: si });
       }
       return true;
     }
   };
+  function zapStrike(run, w, o, S, cfg) {
+    var f = w.f, range = cfg.range, tg = null;
+    if (S.last && S.last.alive && dist2(o.x, o.y, S.last.x, S.last.y) < (range + 1) * (range + 1)) tg = S.last;
+    if (!tg) {
+      // 几路电流尽量各打各的
+      var ex = {}, k; for (k in cfg.used) if (cfg.used[k] !== S.idx) ex[k] = 1;
+      tg = run.nearest(o.x, o.y, range, ex) || run.nearest(o.x, o.y, range);
+      if (!tg) return;
+      if (S.last && f.zapOrb && run.rng.chance(f.zapOrb[1])) {
+        var ow = run.weapons[10017] || (run._orbw = run._orbw || new Weapon(run, 10017, false));
+        launchOrb(run, ow, tg.x, tg.y, 0.6, 1);
+      }
+    }
+    if (tg === S.last) S.same++; else if (!f.zapKeep) S.same = 0;
+    S.last = tg; cfg.used[tg.id] = S.idx;
+    var hit = {}, from = { x: o.x, y: o.y }, cur = tg;
+    var mul = 1 + (f.zapRamp ? Math.min(f.zapRamp, S.same * 0.5) : 0) + (w.zapKillBonus || 0);
+    for (var c = 0; c < cfg.chain && cur; c++) {
+      hit[cur.id] = 1;
+      run.beams.push({ x1: from.x, y1: from.y, x2: cur.x, y2: cur.y, wd: 0.05, life: 0.12, life0: 0.12, t: 0, w: w, dmg: 0, color: '#8ab4ff', zap: true });
+      var d = cfg.dmg * mul * (c ? 0.7 : (f.zapMain ? 2 : 1)), cx = cur.x, cy = cur.y;
+      onHitCommon(run, w, cur, d, { type: 'Electric', w: w, color: '#8ab4ff', kb: f.zapPush ? [3, 0.12, cur.x - from.x, cur.y - from.y] : null });
+      if (f.zapSlow) GT.applyDebuff(run, cur, 'slow', f.zapSlow[1], f.zapSlow[0] / 100, w);
+      if (f.zapVuln) GT.applyDebuff(run, cur, 'vuln', 1, 0.3, w);
+      var es = run.enemies, i, e;
+      if (cfg.aoe) {            // 区域震荡：目标周围一圈也吃伤害
+        run.fx.push({ k: 'ring', x: cx, y: cy, life: 0.2, r: cfg.aoe * 0.7, color: '#8ab4ff' });
+        for (i = 0; i < es.length; i++) { e = es[i]; if (!e.alive || e.ph || e === cur) continue; var ar = cfg.aoe + e.r; if (dist2(cx, cy, e.x, e.y) < ar * ar) onHitCommon(run, w, e, d * 0.6, { type: 'Electric', w: w, color: '#8ab4ff' }); }
+      }
+      if (w.params.canDamagePath) { // 路径激增：电流经过的敌人也吃伤害
+        for (i = 0; i < es.length; i++) { e = es[i]; if (!e.alive || e.ph || hit[e.id]) continue; var pr = 0.3 + e.r; if (segDist2(e.x, e.y, from.x, from.y, cx, cy) < pr * pr) onHitCommon(run, w, e, d * 0.7, { type: 'Electric', w: w, color: '#8ab4ff' }); }
+      }
+      from = { x: cx, y: cy }; cur = run.nearest(cx, cy, 3.5, hit);
+    }
+  }
 
   // 无人机武器都复用对应主武器行为
   for (var did in GT.DRONE_OF) BEH[did] = BEH[GT.DRONE_OF[did]];
@@ -785,7 +880,7 @@
     if (f.killBoost) w.kb_boost = Math.min(5, (w.kb_boost || 0) + f.killBoost / 100);
     if (f.miniByKill && w.base === 10006) { w.mkCount = (w.mkCount || 0) + 1; if (w.mkCount >= f.miniByKill[0]) { w.mkCount = 0; for (var i = 0; i < f.miniByKill[1]; i++) launchJet(run, w, e.x, e.y, f.miniByKill[2], i, true); } }
     if (f.bhOnKill && run.rng.chance(f.bhOnKill)) { var bw = run.weapons[10007] || w; spawnBH(run, bw.base === 10007 ? bw : w, e.x, e.y, 0.5, 9, true); }
-    if (f.zapKill) w.zapKillBonus = Math.min(f.zapKill[0] * f.zapKill[1], (w.zapKillBonus || 0) + f.zapKill[0] * 0.2);
+    if (f.zapKill) w.zapKillBonus = Math.min(f.zapKill[1], (w.zapKillBonus || 0) + f.zapKill[0]);
   };
   GT.onAnyKill = function (run, e, w) {
     var g = run.g;
@@ -862,12 +957,12 @@
   H.DoubleRandom = function (run, w, a) { for (var i = 0; i < a[0]; i++) { var o = run.rollOptions(1)[0]; if (o && o.s < 30000 && !(o.H && o.H.length)) run.applyCard(o); } };
   H.ToughTower = function (run, w, a) { run.tower.maxHp *= (1 - a[0]); run.tower.hp = Math.min(run.tower.hp, run.tower.maxHp); run.tower.dmgTaken *= (1 - a[1]); };
   H.DeathTrade = function (run, w, a) { run.kills += a[0]; run.die(); };
-  H.DividedIntoHalves = function (run) { run.g.divided = true; };
+  H.DividedIntoHalves = function (run) { run.g.hitSplit = run.g.hitSplit ? Math.min(run.g.hitSplit, 0.5) : 0.5; };
   H.PushAllEnemies = function (run, w, a) { run.pushAll(a[0]); run.tower.inv = Math.max(run.tower.inv, a[1]); };
   H.PushAllEnemiesOnLevelUp = function (run, w, a) { run.g.pushOnLevel = a[0]; };
   H.DeathCountDown = function (run, w, a) { run.g.deathCountdown = a[0]; run.g.deathCdT = a[0]; };
   H.GreedisGood2 = function (run, w, a) { run.pendingLv += a[0] - 1; run.g.halfOpts = true; };
-  H.DoubleAttack = function (run, w, a) { run.g.allDmg += a[0] * 0.5; };
+  H.DoubleAttack = function (run, w, a) { var v = +a[0] > 0 ? +a[0] : 0.4; run.g.hitSplit = run.g.hitSplit ? Math.min(run.g.hitSplit, v) : v; };
   H.AddCritInBlackHole = function (run, w, a) { run.g.critInBH = a[0]; };
   H.AddNextDmgOnKill = function (run, w, a) { run.g.nextDmgMul = a[0]; run.g.nextDmgChance = a[1]; };
   H.PerferBombBlackHole = function (run) { run.g.preferBH = true; };
@@ -880,14 +975,14 @@
   H.BonusOption = function (run, w, a) { run.g.bonusOption = a[0]; };
   // 机枪
   H.KillBoost = function (run, w, a) { if (w) w.f.killBoost = (w.f.killBoost || 0) + a[0]; };
-  H.RubberBounce = function (run, w, a) { if (w) { w.f.rubber = (w.f.rubber || 0) + a[0]; w.m.pen += 1; } };
+  H.RubberBounce = function (run, w, a) { if (w) w.f.rubber = (w.f.rubber || 0) + a[0]; };
   H.enableMachineGunSuperBullet = function (run, w, a) { if (w) w.f.super = { every: a[0], size: a[1], pen: a[2], dmg: a[3] }; };
   H.addMachineGunSuperBulletData = function (run, w, a) { if (w && w.f.super) { if (a[0]) w.f.super.every += a[0]; if (a[1]) w.f.super.size += a[1]; if (a[2]) w.f.super.pen += a[2]; if (a[3]) w.f.super.dmg += a[3]; } };
   H.applyPowerCharge = function (run, w, a) { if (w) { w.f.chargeSize = (w.f.chargeSize || 0) + a[1]; } };
-  H.applySustainedCharge = function (run, w, a) { if (w) { w.f.overOnHit = Math.max(w.f.overOnHit || 0, a[2]); w.f.chargeDmg = (w.f.chargeDmg || 0.5) + 0.25; } };
+  H.applySustainedCharge = function (run, w, a) { if (w) w.f.fragCharged = Math.max(w.f.fragCharged || 0, +a[0] || 0.5); };
   H.applyQuickCharge = function (run, w, a) { if (w) { w.f.chargeDurBonus = (w.f.chargeDurBonus || 0) + a[0]; w.f.chargeDmg = (w.f.chargeDmg || 0.5) + a[1]; } };
   H.scatterSplitMachinGunBullet = function (run, w, a) { if (w) w.f.scatter = [a[0], a[1], a[2]]; };
-  H.AllMachinGunBulletPenetrate = function (run, w, a) { if (w) w.m.pen += 0; };
+  H.AllMachinGunBulletPenetrate = function (run, w, a) { if (w) w.f.allPen = (w.f.allPen || 0) + (+a[0] || 0); };
   H.applyEnergyBullet = function (run, w, a) { if (w) w.f.overOnHit = (w.f.overOnHit || 0) + a[0]; };
   H.applyDecayBullet = function (run, w, a) { if (w) w.f.decayOnHit = a[0]; };
   // 霰弹枪
@@ -900,19 +995,20 @@
   H.shotgunAddDMGForEachpenration = function (run, w, a) { if (w) w.f.perPen = [a[0], a[1] * a[0]]; };
   H.applyShotGunFragile = function (run, w) { if (w) w.f.fragAlways = true; };
   H.ApplyPercentDamageOnHitFraile = function (run, w, a) { if (w) w.f.pctFragile = a[0]; };
-  H.enableGShotGunBurningArea = function (run, w) { if (w) w.f.burnOnHit = Math.max(w.f.burnOnHit || 0, 0.3); };
+  H.enableGShotGunBurningArea = function (run, w) { if (w) w.f.fireFirst = true; };
   H.OnHitOverloadReboundBullet = function (run, w) { if (w) w.f.emberOnOverload = true; };
   // 步枪
   H.HitScreenEdgeSplit = function (run, w, a) { if (w) w.f.edgeSplit = (w.f.edgeSplit || 0) + a[0]; };
   H.DoubleCritRate = function (run, w, a) { if (w) w.f.doubleCrit = [a[0], a[1], a[2]]; };
-  H.addBulletRangeAndSize = function (run, w, a) { if (w) { w.f.rangeAdd = (w.f.rangeAdd || 0) + a[0] * 4; w.m.size += a[1]; } };
-  H.addBulletSizeByPeneration = function (run, w, a) { if (w) w.m.size += a[0]; };
-  H.addFragileChanceByPeneration = function (run, w, a) { if (w) w.f.fragOnHit = [a[0] * 3, 1]; };
+  H.addBulletRangeAndSize = function (run, w, a) { if (w) { w.m.size += +a[0] || 0; w.f.rangeMul = (w.f.rangeMul || 0) + (+a[1] || 0); } };
+  H.addBulletSizeByPeneration = function (run, w, a) { if (w) w.f.growPen = [+a[0] || 0.2, +a[1] || 2]; };
+  H.addFragileChanceByPeneration = function (run, w, a) { if (w) { w.f.fragPerPen = (w.f.fragPerPen || 0) + (+a[0] || 0); if (!w.f.fragOnHit) w.f.fragOnHit = [0, 1]; } };
   H.applyFragileBuff = function (run, w, a) { if (w) w.f.fragOnHit = [a[0], 1]; };
-  H.applyFragileFatalBlow = function (run, w, a) { if (w) w.f.pctFragile = a[0]; };
-  H.applyElectricCritRate = function (run, w, a) { if (w) w.f.typeCrit = (w.f.typeCrit || 0) + a[0]; };
-  H.applyEnergyCritRate = function (run, w, a) { if (w) w.f.typeCrit = (w.f.typeCrit || 0) + a[0]; };
-  H.applyRadiationCritRate = function (run, w, a) { if (w) w.f.typeCrit = (w.f.typeCrit || 0) + a[0]; };
+  H.applyFragileFatalBlow = function (run, w, a) { if (w) w.f.fragKill = +a[0] || 0.02; };
+  function critBuff(w, type, a, on) { if (w) (w.f.critBuffs = w.f.critBuffs || []).push({ type: type, p: +a[0] || 0, dur: +a[1] || 3, on: on }); }
+  H.applyElectricCritRate = function (run, w, a) { critBuff(w, 'Electric', a, 'hit'); };
+  H.applyEnergyCritRate = function (run, w, a) { critBuff(w, 'Energy', a, 'crit'); };
+  H.applyRadiationCritRate = function (run, w, a) { critBuff(w, 'Radiation', a, 'fire'); };
   // 激光
   H.bulletSputtering = function (run, w, a) { if (w) w.f.refract = (w.f.refract || 0) + a[0]; };
   H.enableLaserOneMoreExplode = function (run, w) { if (w) w.f.again = true; };
@@ -928,12 +1024,12 @@
   H.SShapeBullte = function (run, w) { if (w) { w.f.curved = true; w.m.dmg += 0.2; } };
   H.applyEnergyBoost = function (run, w, a) { if (w) w.f.energyBoost = [a[0], a[1]]; };
   // EMP
-  H.RandomEMPCenterPoint = function (run, w, a) { if (w) { w.f.randomCenter = true; w.f.antiDec = (w.f.antiDec || 0) - 0.2; } };
+  H.RandomEMPCenterPoint = function (run, w, a) { if (w) w.f.randomCenter = true; };
   H.ApplyRandomDisturbance = function (run, w, a) { if (w) w.f.teleBack = [a[0], a[1]]; };
   H.ApplyRewindTeleport = function (run, w, a) { if (w) w.f.rewind = a[0]; };
   H.ApplyPercentDamageByTeleport = function (run, w, a) { if (w) w.f.teleDmg = a[0]; };
   H.ShrinkAfterSpread = function (run, w) { if (w) w.f.shrink = true; };
-  H.DoubleCountAddCD = function (run, w, a) { if (w) { w.f.doubleCount = true; w.st.cdBase += a[0]; w.cdAdd = (w.cdAdd || 0) + a[0]; } };
+  H.DoubleCountAddCD = function (run, w, a) { if (w) { if (!w.f.doubleCount) w.cdAdd = (w.cdAdd || 0) + (+a[0] || 0); w.f.doubleCount = true; } };
   H.applyCDAndCritBonus = function (run, w, a) { if (w) { cdr(w, a[0]); w.m.crit += a[1]; } };
   H.applyBounceOrb = function (run, w) { if (w) w.f.bounceOrb = true; };
   H.applyPushBlackHole = function (run, w) { if (w) w.f.pushBH = true; };
@@ -951,13 +1047,13 @@
   H.applySpreadBurn = function (run, w, a) { if (w) { w.f.spreadBurn = a[0]; w.f.burnOnHit = Math.max(w.f.burnOnHit || 0, 0.3); } };
   H.applyFragileGrenade = function (run, w, a) { if (w) w.f.fragGrenade = [a[0], a[1]]; };
   // 喷射枪
-  H.SprinklerBulletSplitAfterOver = function (run, w, a) { if (!w) return; if (a[0]) w.f.split = (w.f.split || 0) + a[0]; if (typeof a[1] === 'number' && a[1]) w.params.splitDamagePercent = (w.params.splitDamagePercent || 0.4) + 0; if (a[2]) w.f.splitGen = (w.f.splitGen || 0) + a[2]; };
+  H.SprinklerBulletSplitAfterOver = function (run, w, a) { if (!w) return; if (a[0]) w.f.split = (w.f.split || 0) + a[0]; if (typeof a[1] === 'number' && a[1]) w.params.splitDamagePercent = Math.max(w.params.splitDamagePercent || 0, Math.max(0.1, 1 + a[1])); if (a[2]) w.f.splitGen = (w.f.splitGen || 0) + a[2]; };
   H.enableTurnoverReduceSpinSpeed = function (run, w, a) { if (w) w.f.turnRest = [a[0], a[1], a[2]]; };
   H.addBulletAndSplitSize = function (run, w, a) { if (w) { w.f.sprSize = (w.f.sprSize || 0) + a[0]; w.f.splitSize = (w.f.splitSize || 0) + a[1]; if (a[1]) w.f.splitPen = (w.f.splitPen || 0) + 1; } };
-  H.SetSplitBulletMaxProperty = function (run, w, a) { if (w) w.params[a[0]] = Math.max(w.params[a[0]] || 0.4, a[1]); };
+  H.SetSplitBulletMaxProperty = function (run, w, a) { if (w) w.params[a[0]] = Math.max(w.params[a[0]] || 0.4, 0.4 + (+a[1] || 0)); };
   H.sprinklerTravelsBack = function (run, w) { if (w) w.f.reverse = true; };
   H.SprinkerlerSummonSmallBlackHoleOnKill = function (run, w, a) { if (w) w.f.bhOnKill = a[0]; };
-  H.sprinklerExplosionPushesEnemiesAway = function (run, w) { if (w && w.f.explode) w.f.explode.push = 3; };
+  H.sprinklerExplosionPushesEnemiesAway = function (run, w) { if (w) w.f.explodePush = 3; };
   // 战斗机
   H.brickCanAttack = function (run, w, a) { if (w) w.f.gunner = [a[0], a[1], a[2], a[3]]; };
   H.brickBecomeBomber = function (run, w, a) { if (w) w.f.bomber = [a[0], a[1], a[2]]; };
@@ -987,7 +1083,7 @@
   H.addBlackHoleDurationByZapHit = function (run, w, a) { if (w && run.weapons[10018]) w.m.dur += a[0] * 2; };
   // 辐射球
   H.ballLightningSplit = function (run, w) { if (w) w.f.orbSplit = true; };
-  H.enableOrbFixedOrbit = function (run, w) { if (w) w.f.orbFixed = true; };
+  H.enableOrbFixedOrbit = function (run, w) { if (w) w.f.orbFixedN = (w.f.orbFixedN || 0) + 1; };
   H.enableOrbMegeBlackHole = function (run, w) { if (w) w.m.dmg += 0.3; };
   H.enableOrbSlowMove = function (run, w, a) { if (w) w.f.orbSlow = [a[0], a[1]]; };
   H.OrbSpeedUp = function (run, w, a) { if (w) w.f.orbSpeed = (w.f.orbSpeed || 0) + a[0]; };
@@ -998,10 +1094,15 @@
   H.ZapIntervalReduce = function (run, w, a) { if (w) w.f.zapItv = Math.min(0.7, (w.f.zapItv || 0) + a[0]); };
   H.ZapInflictVulnerableEffectToTargets = function (run, w) { if (w) w.f.zapVuln = true; };
   H.ZapAddDamageAfterKill = function (run, w, a) { if (w) w.f.zapKill = [a[0], a[1]]; };
-  H.ZapAddCritRateForTargetedDebuffEnenmy = function (run, w, a) { if (w) w.m.crit += a[0] * 0.5; };
-  H.ZapSummonRadiationOrbWhenKeepTarget = function (run, w, a) { if (w) w.m.dmg += 0.3; };
+  H.ZapAddCritRateForTargetedDebuffEnenmy = function (run, w, a) { if (w) w.f.critVsBurn = (w.f.critVsBurn || 0) + (+a[0] || 0); };
+  H.ZapSummonRadiationOrbWhenKeepTarget = function (run, w, a) { if (w) w.f.zapOrb = [+a[0] || 1, +a[1] || 0.3]; };
   H.OnHitOverloadSplitChain = function (run, w, a) { if (w) w.f.chainAdd = (w.f.chainAdd || 0) + 1; };
-  H.DoubleDmgToMainTarget = function (run, w) { if (w) w.m.dmg += 0.5; };
+  H.DoubleDmgToMainTarget = function (run, w) { if (w) w.f.zapMain = true; };
+  // 表里没有写效果函数、只有文字描述的卡
+  GT.CARD_FX = {
+    1001191: function (run, w) { if (w) w.f.sprinklerParty = true; },          // 榴弹：爆炸后 50% 几率放出一圈喷射弹
+    1000624: function (run, w) { if (w) w.f.stunChance = [0.1, 1]; }            // 战斗机：命中 10% 几率眩晕 1 秒
+  };
 
   // 机枪/战斗机定时召唤
   var _origUpd = Weapon.prototype.update;
@@ -1052,7 +1153,7 @@
           var inner = calls[i].raw.match(/"(.*)"/); if (inner) GT.applyTechFx(run, w, inner[1]);
           break;
         case 'AddSkillDmg': w.m.dmg += a[0] / 100; break;
-        case 'DoubleCountAddCD': w.f.doubleCount = true; w.cdMul *= 1 + a[0] / Math.max(1, w.st.cdBase); break;
+        case 'DoubleCountAddCD': if (!w.f.doubleCount) w.cdAdd = (w.cdAdd || 0) + (+a[0] || 0); w.f.doubleCount = true; break;
         case 'JetAddAtkSpeed': w.m.atkspd += a[0] / 100; break;
         case 'EMPDecreaseRate': w.f.antiDec = (w.f.antiDec || 0) + a[0]; break;
         case 'AddExtraCritRate': w.m.crit += a[0]; break;
@@ -1067,13 +1168,14 @@
         case 'AddShotgunAndDmg': w.f.fireCount = (w.f.fireCount || 0) + 1; w.m.dmg += a[0] / 100; break;
         case 'ChainAndDmg': w.f.chainAdd = (w.f.chainAdd || 0) + 1; w.m.dmg += a[0] / 100; break;
         case 'JetAddSpeed': w.f.jetSpeed = (w.f.jetSpeed || 0) + a[0] / 100; break;
-        case 'JetFlow': w.m.dmg += 2 / a[0] * 0.3; break;
-        case 'HenShinAutocannon': w.f.explode = { p: 1, r: 0.6, dmg: a[1] / 100 }; break;
+        case 'JetFlow': w.f.bhJet = [Math.max(1, +a[0] || 4), +a[1] || 200]; break;
+        case 'HenShinAutocannon': w.f.chargeExplode = { p: 1, r: 0.6, dmg: (+a[1] || 40) / 100 }; break;
+        case 'AddShotgunBulletAndDmg': w.m.count += 8; w.m.dmg += a[0] / 100; break;
         case 'DropBombHit': w.f.cdOnHit = [a[0], a[1]]; break;
-        case 'RotateLaser': w.f.sweep = w.f.sweep || [90, 1]; break;
+        case 'RotateLaser': w.f.rotLaser = [Math.max(1, +a[0] || 100), +a[1] || 1]; break;
         case 'EMPRadiusAndVulnerable': w.m.range += a[0] / 100; w.params.vulnerablePercent = (w.params.vulnerablePercent || 0.3) + a[1] / 100; break;
-        case 'ShotgunHitAndFire': w.f.fireCount = (w.f.fireCount || 0) + 1; break;
-        case 'RiflePerHitExtend': w.f.rangeAdd = (w.f.rangeAdd || 0) + a[0] * a[1] * 0.5; break;
+        case 'ShotgunHitAndFire': w.f.hitFire = [Math.max(1, +a[0] || 100), +a[1] || 2]; break;
+        case 'RiflePerHitExtend': w.f.hitExtend = [+a[0] || 2.5, Math.max(1, +a[1] || 2)]; break;
         case 'RadiationBlast': w.m.dur += a[0]; break;
         case 'RampageKill': w.m.dur += a[0] * a[1]; break;
       }
@@ -1088,7 +1190,8 @@
       switch (b.n) {
         case 'AddDamageForHighHPEnemy': run.tbHighHp = (run.tbHighHp || 0) + a[0]; break;
         case 'AddDamageForFarEnemy': run.tbFar = (run.tbFar || 0) + a[0]; break;
-        case 'AddDamageBelowHP': run.tbLowHp = (run.tbLowHp || 0) + a[1] * 4; break;
+        case 'AddDamageBelowHP': run.tbLowHp = (run.tbLowHp || 0) + (+a[1] || 0); break;
+        case 'LowerHPGreaterATK': run.tbLowerHp = (run.tbLowerHp || 0) + (+a[0] || 0) / 1000; break;
         case 'AddAtkForFirstMinute': var fm = typeof a[0] === 'number' ? a[0] : parseFloat((/attackBonus\s*=\s*([\d.]+)/.exec(String(a[0])) || [0, 0.2])[1]); run.tbFirstMin = (run.tbFirstMin || 0) + (fm || 0.2); break;
         case 'AddCritRateForDebuffEnenmy': run.tbCritDebuff = (run.tbCritDebuff || 0) + a[0]; break;
         case 'DamageVaries': run.tbVaries = Math.max(run.tbVaries || 0, a[0]); break;
@@ -1109,7 +1212,7 @@
         case 'AddCritRateForHighHpEnemy': run.tbCritHigh = (run.tbCritHigh || 0) + a[1]; break;
         case 'PlaySkillOnHurt': run.tbHurtSkill = { step: a[0], sid: a[1], n: a[2], acc: 0 }; break;
         case 'AddDmgBonusOnSkillTotal': run.tbPerSkill = (run.tbPerSkill || 0) + a[0] / 100; break;
-        case 'RepleNormalEnemyOnHit': break;
+        case 'RepleNormalEnemyOnHit': run.tbRepel = [Math.max(run.tbRepel ? run.tbRepel[0] : 0, +a[0] || 0), +a[1] || 0.9]; break;
       }
     }
     run.tbAtkBonus = 0;
@@ -1118,22 +1221,27 @@
     var bonus = 0;
     if (run.tbFirstMin && run.t < 60) bonus += run.tbFirstMin;
     if (run.tbPerSkill) bonus += run.tbPerSkill * run.wlist.length;
+    if (run.tbLowerHp) bonus += Math.floor(Math.max(0, 1 - run.tower.hp / run.tower.maxHp) * 10) * run.tbLowerHp;
     run.tbAtkBonus = bonus;
     if (run.tbCd > 0) run.tbCd -= dt;
   };
   GT.onTowerHurt = function (run, pct, before) {
     var tw = run.tower;
     var frac = tw.hp / tw.maxHp, prev = before / tw.maxHp;
+    if (!(pct >= 0) || !isFinite(pct)) pct = 1;
+    if (pct > 1) pct = 1;
     if (run.tbLowHpBurst && !run.tbLowHpBurst.used && frac * 100 < run.tbLowHpBurst.th) { run.tbLowHpBurst.used = true; run.tbCd = run.tbLowHpBurst.dur; run.tbCdP = run.tbLowHpBurst.cd / 100; if (run.tbLowHpBurst.inv) tw.inv = run.tbLowHpBurst.dur; }
     if (run.tbLowHpInv && !run.tbLowHpInv.used && frac * 100 < run.tbLowHpInv.th) { run.tbLowHpInv.used = true; tw.inv = run.tbLowHpInv.dur; }
-    if (run.tbHurtCd) { run.tbHurtCd.acc += pct * 100; if (run.tbHurtCd.acc >= run.tbHurtCd.step) { run.tbHurtCd.acc = 0; run.tbCd = run.tbHurtCd.dur; run.tbCdP = run.tbHurtCd.p; } }
+    if (run.tbHurtCd) { run.tbHurtCd.acc += pct * 100; if (run.tbHurtCd.acc >= (run.tbHurtCd.step || 1)) { run.tbHurtCd.acc = 0; run.tbCd = run.tbHurtCd.dur; run.tbCdP = run.tbHurtCd.p; } }
     if (run.tbHurtSkill) {
       run.tbHurtSkill.acc += pct * 100;
-      while (run.tbHurtSkill.acc >= run.tbHurtSkill.step) {
-        run.tbHurtSkill.acc -= run.tbHurtSkill.step;
+      var hsStep = Math.max(1, run.tbHurtSkill.step || 0), hsN = 0;
+      while (run.tbHurtSkill.acc >= hsStep && hsN++ < 3) {
+        run.tbHurtSkill.acc -= hsStep;
         var bw = run.weapons[10007]; if (!bw) { bw = run._bhw = run._bhw || new Weapon(run, 10007, false); }
-        for (var i = 0; i < run.tbHurtSkill.n; i++) { var t = run.randomEnemy(true); if (t) spawnBH(run, bw, t.x, t.y, 1, 0); }
+        for (var i = 0; i < Math.min(5, run.tbHurtSkill.n || 1); i++) { var t = run.randomEnemy(true); if (t) spawnBH(run, bw, t.x, t.y, 1, 0); }
       }
+      if (run.tbHurtSkill.acc > hsStep) run.tbHurtSkill.acc = hsStep;
     }
   };
 })(GT);
