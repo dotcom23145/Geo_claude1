@@ -407,8 +407,11 @@
     var god = h('input', { type: 'checkbox', onchange: function () { P.cheat.god = god.checked; P.cheat.used = true; save(); } }); god.checked = !!P.cheat.god;
     var am = h('input', { type: 'number', step: '0.1', min: 0.01, value: P.cheat.atkMul, onchange: function () { P.cheat.atkMul = Math.max(0.01, +am.value || 1); P.cheat.used = true; save(); render(); } });
     var hm = h('input', { type: 'number', step: '0.1', min: 0.01, value: P.cheat.hpMul, onchange: function () { P.cheat.hpMul = Math.max(0.01, +hm.value || 1); P.cheat.used = true; save(); render(); } });
+    var noRisk = h('input', { type: 'checkbox', onchange: function () { P.settings.riskCards = noRisk.checked; save(); } }); noRisk.checked = !!P.settings.riskCards;
     s.appendChild(h('div', { class: 'card' }, [h('b', { text: '战斗' }),
       h('label', { class: 'row' }, [god, ' 无敌（塔不掉血）']),
+      h('label', { class: 'row' }, [noRisk, ' 升级选项里出现 7 张自残卡']),
+      h('div', { class: 'small', text: '指：生命的献祭 I / II / III、坚韧之塔、死亡交易、对半分、死亡倒计时。原版数据里这 7 张带一个单独的标记，我判断它们多半只在特殊模式出现，所以默认不出现。勾上后会出现，标红并写着“有代价”。' }),
       h('div', { class: 'row' }, [h('span', { text: '攻击 ×' }), am, h('span', { text: '血量 ×' }), hm]),
       h('div', { class: 'small', text: '战斗中点左上角暂停，还能：直接升级、任选升级卡、清屏、回满血。' })
     ]));

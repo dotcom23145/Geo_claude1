@@ -289,6 +289,7 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
   Run.prototype.cardAvailable = function (c) {
     var D = GT.D;
     if (c.s >= 30000) return false; // 补位卡
+    if (this.meta.banRisk && c.H && c.H.length) return false; // 设置里关掉了 7 张自残卡
     if (this.replaced && this.replaced[c.id]) return false;
     var picked = this.picks[c.id] || 0;
     if (c.k && c.k < 99 && picked >= c.k) return false;

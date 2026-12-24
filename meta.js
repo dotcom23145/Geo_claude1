@@ -315,7 +315,8 @@
       research: p.research, weaponDmg: weaponDmg, typeBonus: typeBonus, allSkillDmg: allSkill, debuffDur: debuffDur,
       chipBuffs: buffs.filter(function (b) { return b.n; }), chipApply: buffs.filter(function (b) { return b.apply; }),
       startSkills: startSkills.filter(function (s) { return M.weaponUnlocked(p, s.sid); }), initialSelect: initialSelect, healOnUp: healOnUp,
-      unlockedWeapons: M.unlockedWeapons(p), unlockCards: unlockCards, replace: replace, drones: drones
+      unlockedWeapons: M.unlockedWeapons(p), unlockCards: unlockCards, replace: replace, drones: drones,
+      banRisk: !(p.settings && p.settings.riskCards)
     };
   };
   M.power = function (st) { return st.atk * 10 + st.hp; };
