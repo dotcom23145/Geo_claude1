@@ -5,8 +5,11 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
 
   // ---------- 常量 ----------
   var C = GT.C = {
-    XMIN: -6.4, XMAX: 6.4, YMIN: -3.4, YMAX: 16.4,
-    TOWER_R: 0.9,
+    // 炮塔在场地正中 (0,0)。屏幕宽 20 格；高度按手机屏幕比例，画面那边会改 YMIN / YMAX
+    XMIN: -10, XMAX: 10, YMIN: -19, YMAX: 19,
+    TOWER_R: 1.17,           // 原版炮塔的碰撞半径
+    RANGE_K: 1 / 2.8,        // 表里的射程 ÷ 2.8 = 场上的格数（按原版截图里的射程圈量出来的）
+    SPAWN_R: 15,
     ENEMY_SPD: 1.6,          // 表里的速度 × 这个系数 = 每秒格数
     ENEMY_DMG: 10,           // 敌人撞塔伤害 = 表里攻击 × 章节攻击倍率 × 这个数
     BASE_ATK: 400, BASE_HP: 1000, BASE_CRIT: 5, BASE_CRITDMG: 150,
@@ -213,6 +216,9 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
     // 芯片带来的局内 buff
     GT.applyTowerBuffs && GT.applyTowerBuffs(this, this.meta.chipBuffs || []);
     this.stars = 0;
+    this.input = { down: false, x: 0, y: 0 };      // 按住屏幕瞄准
+    this.autoBurst = !!opts.auto || !!opts.autoBurst;  // 充能满了自动爆发（模拟 / 设置里开）
+    this.rerolls = 0;
     this.startOpts = Math.max(0, Math.min(5, Math.round(this.meta.initialSelect || 0)));
     if (this.startOpts) this.pendingLv += this.startOpts;
     this.log = [];
@@ -334,6 +340,14 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
     this.choice = { opts: this.rollOptions(n) };
     if (this.opts.auto) { this.choose(this.autoPick(this.choice.opts)); }
   };
+  // 刷新这一次的升级选项（每次升级只能刷一次）
+  Run.prototype.reroll = function () {
+    if (!this.choice || this.choice.rerolled) return false;
+    var old = this.choice.opts, n = old.length, tries = 0, opts;
+    do { opts = this.rollOptions(n); tries++; } while (tries < 4 && opts.every(function (c) { return old.indexOf(c) >= 0; }));
+    this.choice = { opts: opts, rerolled: true }; this.rerolls++;
+    return true;
+  };
   Run.prototype.autoPick = function (opts) {
     // 简单 AI：优先拿武器，其次伤害/数量，避开自残卡
     var best = 0, bs = -1e9;
@@ -399,7 +413,7 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
   Run.prototype.addDrone = function (d, i, n) {
     var sid = d.sid, base = GT.DRONE_OF[sid] || sid;
     var w = new GT.Weapon(this, sid, true, base);
-    w.drone = { ang: (i / Math.max(1, n)) * Math.PI * 2, rad: 1.8 };
+    w.drone = { ang: (i / Math.max(1, n)) * Math.PI * 2, rad: 2.3 };
     w.m.dmg += (d.bonus || 0);
     GT.applyResearch && GT.applyResearch(this, w, base);
     w.recalc();
@@ -435,17 +449,15 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
     if (!info) return;
     if (/Group1|bonus_line|Flee_/.test(ev.key)) { this.spawnFormation(ev); return; }
     for (var i = 0; i < a; i++) {
-      var ang;
-      if (ev.b === 2 && a === 1) ang = (ang0 + ang1) / 2;
-      else if (a > 1 && ev.b !== 3) ang = ang0 + (ang1 - ang0) * (i + 0.5) / a;
-      else ang = this.rng.range(ang0, ang1);
-      var rad = ang * Math.PI / 180, dd = ev.dist + this.rng.range(-0.6, 0.6);
+      // 角度按原版表：90° 是塔的正上方。大多数是 50°~130°（上方），Boss 是 90°，后期“包围”模板是 -40°~220°
+      var ang = this.rng.range(ang0, ang1);
+      var rad = ang * Math.PI / 180, dd = ev.dist + this.rng.range(-0.4, 0.4);
       this.spawn(ev.key, Math.cos(rad) * dd, Math.sin(rad) * dd, ev.over, ev.child);
     }
   };
   Run.prototype.spawnFormation = function (ev) {
-    // 成排的奖励怪：横穿上半场
-    var n = 6, fromLeft = this.rng.chance(0.5), y = this.rng.range(6, 12);
+    // 成排的奖励怪：从塔的上方或下方横穿
+    var n = 6, fromLeft = this.rng.chance(0.5), y = this.rng.range(5, 11) * (this.rng.chance(0.5) ? 1 : -1);
     for (var i = 0; i < n; i++) {
       var e = this.spawn(ev.key, (fromLeft ? C.XMIN - 1 - i * 0.9 : C.XMAX + 1 + i * 0.9), y, ev.over);
       e.formation = true; e.fdir = fromLeft ? 1 : -1; e.life = 14; e.spd = 2.2;
@@ -473,7 +485,7 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
     for (var d = 0; d < this.drones.length; d++) {
       var dw = this.drones[d];
       dw.drone.ang += dt * 0.8;
-      dw.ox = Math.cos(dw.drone.ang) * dw.drone.rad; dw.oy = Math.sin(dw.drone.ang) * dw.drone.rad * 0.6 + 0.4;
+      dw.ox = Math.cos(dw.drone.ang) * dw.drone.rad; dw.oy = Math.sin(dw.drone.ang) * dw.drone.rad;
       dw.update(dt);
     }
     this.updateEnemies(dt);
@@ -486,10 +498,6 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
     for (var tx = this.texts.length - 1; tx >= 0; tx--) { var q = this.texts[tx]; q.life -= dt; q.y += dt * 0.8; if (q.life <= 0) this.texts.splice(tx, 1); }
     if (this.fx.length > 500) this.fx.splice(0, this.fx.length - 500);
     if (this.texts.length > 80) this.texts.splice(0, this.texts.length - 80);
-    // 星级
-    var frac = this.t / this.duration;
-    if (this.stars < 1 && frac >= 1 / 3) this.stars = 1;
-    if (this.stars < 2 && frac >= 2 / 3) this.stars = 2;
     // 结束判定
     if (this.evi >= this.events.length && this.t >= this.duration) {
       var alive = 0;
@@ -502,7 +510,9 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
   Run.prototype.finish = function (win) {
     if (this.over) return;
     this.over = true; this.win = win;
-    if (win) this.stars = 3;
+    // 星级和原版一样：通关 1 星，通关时血量 ≥50% 2 星，≥95% 3 星
+    var hpFrac = this.tower.hp / this.tower.maxHp;
+    this.stars = win ? (hpFrac >= 0.95 ? 3 : hpFrac >= 0.5 ? 2 : 1) : 0;
     this.progress = win ? 1 : Math.min(1, this.t / this.duration);
   };
 
@@ -558,7 +568,7 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
       var ux = dx / d, uy = dy / d, sp = e.spd * e.speedMul();
       var mx = 0, my = 0;
       if (e.formation) {
-        if (e.fdir) { mx = e.fdir * e.spd; my = -0.15; }
+        if (e.fdir) { mx = e.fdir * e.spd; my = 0; }
         else { mx = 0; my = -e.spd; }
         e.life -= dt; if (e.life <= 0 || e.x < C.XMIN - 9 || e.x > C.XMAX + 9) { e.alive = false; continue; }
       } else if (db.over > 0 && !e.immuneCC) {
@@ -570,7 +580,7 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
         if (e.boss && e.summon) stopAt = 7.5;
         if (e.mv === 'move_boss_caster') stopAt = 7;
         if (e.mv === 'move_boss_barrier') stopAt = 6;
-        if (stopAt && (e.x < C.XMIN + 0.6 || e.x > C.XMAX - 0.6 || e.y < C.YMIN + 0.6 || e.y > C.YMAX - 0.6)) stopAt = 0;
+        if (stopAt && (e.x < C.XMIN + 0.8 || e.x > C.XMAX - 0.8 || e.y < C.YMIN + 0.8 || e.y > C.YMAX - 0.8)) stopAt = 0;
         if (e.spinner || (e.spinLater && e.t > 6)) {
           var tx2 = -uy, ty2 = ux;
           mx = tx2 * sp * 1.2 + ux * sp * 0.25; my = ty2 * sp * 1.2 + uy * sp * 0.25;
@@ -589,8 +599,7 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
       }
       if (e.kb > 0) { e.kb -= dt; mx += e.kbx; my += e.kby; }
       e.x += mx * dt; e.y += my * dt;
-      if (e.y > C.YMAX + 6) e.y = C.YMAX + 6;
-      if (!e.formation) { if (e.x > C.XMAX + 6) e.x = C.XMAX + 6; else if (e.x < C.XMIN - 6) e.x = C.XMIN - 6; if (e.y < C.YMIN - 8) e.y = C.YMIN - 8; }
+      if (!e.formation) { var far = e.x * e.x + e.y * e.y; if (far > 24 * 24) { far = 24 / Math.sqrt(far); e.x *= far; e.y *= far; } }
       // 远程攻击
       if ((e.caster || e.mv === 'move_boss_caster') && d < 7.6 && db.stun <= 0) {
         e.atkT -= dt;
@@ -606,7 +615,7 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
         e.sumT -= dt;
         if (e.sumT <= 0) { e.sumT = e.final ? 3 : 4; var nn = e.final ? 4 : 3; for (var si = 0; si < nn; si++) { var sa = rng.range(0, 6.28); this.spawn(e.summon, e.x + Math.cos(sa) * (e.r + 0.4), e.y + Math.sin(sa) * (e.r + 0.4)); } }
       }
-      if (/Cthulhu/.test(e.key)) { e.sumT -= dt; if (e.sumT <= 0) { e.sumT = 2; this.spawn('Enemy_Circle_Slim', e.x + rng.range(-1, 1), e.y - 0.5); } }
+      if (/Cthulhu/.test(e.key)) { e.sumT -= dt; if (e.sumT <= 0) { e.sumT = 2; this.spawn('Enemy_Circle_Slim', e.x + ux * 0.6 + rng.range(-1, 1), e.y + uy * 0.6 + rng.range(-1, 1)); } }
       // 撞塔
       if (!e.formation && d < tw.r + e.r) {
         this.hurtTower(e.atk * (e.exploder ? 2 : 1));
@@ -697,22 +706,24 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
     for (var i = 0; i < es.length; i++) {
       var e = es[i];
       if (!e.alive || e.ph || (exclude && exclude[e.id])) continue;
-      if (e.y > C.YMAX * vz + 0.5 || e.x < C.XMIN * vz - 1 || e.x > C.XMAX * vz + 1) continue;
+      if (e.y > C.YMAX * vz + 0.5 || e.y < C.YMIN * vz - 0.5 || e.x < C.XMIN * vz - 1 || e.x > C.XMAX * vz + 1) continue;
       var d = dist2(x, y, e.x, e.y);
       if (d < bd) { bd = d; best = e; }
     }
     return best;
   };
   Run.prototype.viewZoom = function () { return Math.max(0.6, Math.min(1.5, 1 + (this.g.vision || 0))); };
+  // 炮塔看得到的半径（原版画面上最外面那圈虚线）
+  Run.prototype.visR = function () { return 40 * C.RANGE_K * this.viewZoom(); };
   Run.prototype.randomEnemy = function (onScreen) {
     var list = [], vz = this.viewZoom();
-    for (var i = 0; i < this.enemies.length; i++) { var e = this.enemies[i]; if (e.alive && !e.ph && (!onScreen || (e.y < C.YMAX * vz && e.x > C.XMIN * vz && e.x < C.XMAX * vz))) list.push(e); }
+    for (var i = 0; i < this.enemies.length; i++) { var e = this.enemies[i]; if (e.alive && !e.ph && (!onScreen || (e.y < C.YMAX * vz && e.y > C.YMIN * vz && e.x > C.XMIN * vz && e.x < C.XMAX * vz))) list.push(e); }
     return list.length ? this.rng.pick(list) : null;
   };
   Run.prototype.densest = function () {
     var best = null, bc = -1, es = this.enemies;
     for (var i = 0; i < es.length; i += Math.max(1, Math.floor(es.length / 40))) {
-      var e = es[i]; if (!e.alive || e.y > C.YMAX * this.viewZoom()) continue;
+      var e = es[i]; if (!e.alive || e.y > C.YMAX * this.viewZoom() || e.y < C.YMIN * this.viewZoom() || Math.abs(e.x) > C.XMAX * this.viewZoom()) continue;
       var c = 0;
       for (var j = 0; j < es.length; j++) if (es[j].alive && dist2(e.x, e.y, es[j].x, es[j].y) < 4) c++;
       if (c > bc) { bc = c; best = e; }
@@ -730,7 +741,7 @@ var GT = (typeof GT !== 'undefined') ? GT : {};
     }
     rw.coin = (rw.coin || 0) + this.coinBonus * 5;
     var chips = fr >= 1 / 3 ? 1 + Math.floor(this.rng.next() * 5 * fr) : 0;
-    return { win: this.win, stars: this.stars, progress: fr, rewards: rw, chips: chips, kills: this.kills, time: this.t, level: this.level };
+    return { win: this.win, stars: this.stars, progress: fr, rewards: rw, chips: chips, kills: this.kills, time: this.t, level: this.level, hpFrac: Math.max(0, this.tower.hp / this.tower.maxHp) };
   };
 
 })(GT);

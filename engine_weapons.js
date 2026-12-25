@@ -71,7 +71,7 @@
   };
   Weapon.prototype.origin = function () {
     if (this.isDrone) return { x: this.ox, y: this.oy };
-    return { x: 0, y: 0.35 };
+    return { x: 0, y: 0 };
   };
   Weapon.prototype.update = function (dt) {
     var B = BEH[this.base];
@@ -205,7 +205,7 @@
     if (f.vulnSweep && o.sweep) GT.applyDebuff(run, e, 'vuln', f.vulnSweep[0], f.vulnSweep[1], w);
     if (f.slowDeflect && o.deflect) GT.applyDebuff(run, e, 'slow', f.slowDeflect[0], f.slowDeflect[1], w);
     if (f.teleBack && !e.immuneCC && rng.chance(f.teleBack[0])) { var d = Math.sqrt(e.x * e.x + e.y * e.y) || 1; e.x += e.x / d * f.teleBack[1]; e.y += e.y / d * f.teleBack[1]; if (f.teleDmg) GT.hit(run, e, e.maxHp * f.teleDmg, { type: w.type, w: w, dot: true }); }
-    if (f.rewind && !e.immuneCC && rng.chance(f.rewind)) { var d2 = Math.sqrt(e.x * e.x + e.y * e.y) || 1; e.x = e.x / d2 * 15; e.y = Math.abs(e.y / d2 * 15); if (f.teleDmg) GT.hit(run, e, e.maxHp * f.teleDmg, { type: w.type, w: w, dot: true }); }
+    if (f.rewind && !e.immuneCC && rng.chance(f.rewind)) { var d2 = Math.sqrt(e.x * e.x + e.y * e.y) || 1; e.x = e.x / d2 * C.SPAWN_R; e.y = e.y / d2 * C.SPAWN_R; if (f.teleDmg) GT.hit(run, e, e.maxHp * f.teleDmg, { type: w.type, w: w, dot: true }); }
     if (f.vulnOnHit) GT.applyDebuff(run, e, 'vuln', 1, f.vulnOnHit, w);
     if (f.elecDisrupt && w.base === 10012 && e.db.vuln > 0) {
       GT.applyDebuff(run, e, 'slow', 2, 0.8, w);
@@ -230,7 +230,7 @@
   GT.shot = shot;
   function inField(x, y, m) { m = m || 0; return x > C.XMIN - m && x < C.XMAX + m && y > C.YMIN - m && y < C.YMAX + m; }
 
-  var GRID = { cs: 1.25, x0: C.XMIN - 4, y0: C.YMIN - 4, nx: Math.ceil((C.XMAX - C.XMIN + 8) / 1.25), ny: Math.ceil((C.YMAX - C.YMIN + 8) / 1.25), cells: [], out: [], maxR: 0.5 };
+  var GRID = { cs: 1.25, x0: -17, y0: -28, nx: Math.ceil(34 / 1.25), ny: Math.ceil(56 / 1.25), cells: [], out: [], maxR: 0.5 };
   function buildGrid(run) {
     var es = run.enemies, G = GRID, n = G.nx * G.ny, cells = G.cells, i;
     for (i = 0; i < n; i++) { if (cells[i]) cells[i].length = 0; else cells[i] = []; }
@@ -277,7 +277,7 @@
         var bx = GT.clamp(s.x, C.XMIN, C.XMAX), by = GT.clamp(s.y, C.YMIN, C.YMAX);
         var spd = Math.sqrt(s.vx * s.vx + s.vy * s.vy);
         var base = Math.atan2(-s.vy, -s.vx);
-        for (var q = -1; q <= 1; q++) { var a = base + q * 0.5; shot(run, s.w, { k: s.k, x: bx, y: by, vx: Math.cos(a) * spd, vy: Math.sin(a) * spd, r: s.r, dmg: s.dmg * 0.7, pen: s.pen, maxDist: s.maxDist * 0.6, color: s.color }); }
+        for (var q = -1; q <= 1; q++) { var a = base + q * 0.5; shot(run, s.w, { k: s.k, x: bx, y: by, vx: Math.cos(a) * spd, vy: Math.sin(a) * spd, r: s.r, dmg: s.dmg * 0.7, pen: s.pen, maxDist: Math.max(8, s.maxDist * 0.6), color: s.color }); }
         shots.splice(i, 1); continue;
       }
       if (s.reverse && s.dist >= s.maxDist && !s.reversed) { s.reversed = true; s.vx = -s.vx; s.vy = -s.vy; s.dist = 0; s.hits = {}; }
@@ -443,34 +443,43 @@
   function px(run, w) { return w.st; }
 
   // ---- 机枪 ----
+  // 平时自动瞄最近的敌人；按住屏幕时朝手指方向打。每打一发攒一点充能，
+  // 充能满了以后按住屏幕就进入爆发（射速翻倍、伤害提高），和原版的“按住以火力全开”一样。
+  function mgChargeDur(w) { return (w.params.chargedAttackTimeLen || 3) * (1 + (w.f.chargeDurBonus || 0)); }
   BEH[10010] = {
     tick: function (w, dt) {
+      var run = w.run;
       if (w.reload > 0) { w.reload -= dt; if (w.reload <= 0) w.ammo = (w.params.bulletCount || 60) + (w.f.extraAmmo || 0); }
-      if (w.charged > 0) w.charged -= dt;
+      if (w.charged > 0) { w.charged -= dt; if (w.charged < 0) w.charged = 0; }
+      if (w.chargeReady && w.charged <= 0 && (w.isDrone || run.autoBurst || run.input.down)) {
+        w.chargeReady = false; w.charge = 0; w.charged = w.chargedMax = mgChargeDur(w);
+        if (!w.isDrone) run.texts.push({ x: 0, y: 1.9, s: '火力全开', life: 0.9, color: '#ffe9a8', big: true });
+      }
     },
     fire: function (w) {
       var run = w.run, o = w.origin(), st = w.st;
       if (w.reload > 0) return false;
-      var t = run.nearest(o.x, o.y, 22 * (w.f.rubber ? 3 : 1));
-      if (!t) return false;
-      var a = aimAt(o, t); w.ang = a;
-      var spd = 18 * (1 + w.m.speed), n = st.count, dmg = w.baseDmg();
+      var range = st.range * C.RANGE_K * run.viewZoom(), a;
+      if (!w.isDrone && run.input.down) a = Math.atan2(run.input.y - o.y, run.input.x - o.x);
+      else { var t = run.nearest(o.x, o.y, range); if (!t) return false; a = aimAt(o, t); }
+      w.ang = a;
+      var spd = 20 * (1 + w.m.speed), n = st.count, dmg = w.baseDmg();
       var r = 0.085 * st.scale;
       if (w.charged > 0) { dmg *= 1 + (w.f.chargeDmg || 0.5); r *= 1 + (w.f.chargeSize || 0); }
       w.shotN++;
       var sup = w.f.super && (w.shotN % Math.max(2, Math.round(w.f.super.every)) === 0);
       for (var i = 0; i < n; i++) {
         var off = (i - (n - 1) / 2) * 0.22;
-        var sx = o.x + Math.cos(a + Math.PI / 2) * off, sy = o.y + Math.sin(a + Math.PI / 2) * off;
+        var sx = o.x + Math.cos(a) * 0.9 + Math.cos(a + Math.PI / 2) * off, sy = o.y + Math.sin(a) * 0.9 + Math.sin(a + Math.PI / 2) * off;
         shot(run, w, { x: sx, y: sy, vx: Math.cos(a) * spd, vy: Math.sin(a) * spd, r: sup ? r * (1 + w.f.super.size) : r, dmg: sup ? dmg * (1 + w.f.super.dmg) : dmg,
-          pen: st.pen + (sup ? w.f.super.pen : 0) + (w.f.chargePen && w.charged > 0 ? w.f.chargePen : 0), maxDist: 22 * (w.f.rubber ? 3 : 1), bounceWall: w.f.rubber || 0,
-          kb: st.kbF ? [st.kbF, st.kbT] : null, color: w.charged > 0 ? '#ffd23f' : (sup ? '#ff7bf0' : '#9ff3ff'), super: sup,
+          pen: st.pen + (sup ? w.f.super.pen : 0) + (w.f.chargePen && w.charged > 0 ? w.f.chargePen : 0), maxDist: (range + 2) * (w.f.rubber ? 3 : 1), bounceWall: w.f.rubber || 0,
+          kb: st.kbF ? [st.kbF, st.kbT] : null, color: w.charged > 0 ? '#ffe9a8' : '#ffffff', super: sup, charged: w.charged > 0,
           explode: w.charged > 0 ? w.f.chargeExplode : undefined });
       }
       // 弹匣
-      if (w.ammo > 0) { w.ammo--; if (w.ammo <= 0) w.reload = w.params.reloadTime || 1.8; }
-      // 蓄力
-      if (w.charged <= 0) { w.charge += (w.params.chargePerShoot || 1) * (w.f.chargeSpeed || 1); if (w.charge >= 100) { w.charge = 0; w.charged = (w.params.chargedAttackTimeLen || 3) * (1 + (w.f.chargeDurBonus || 0)); } }
+      if (w.ammo > 0) { w.ammo--; if (w.ammo <= 0) w.reload = w.reloadMax = w.params.reloadTime || 1.8; }
+      // 充能
+      if (w.charged <= 0 && !w.chargeReady) { w.charge += (w.params.chargePerShoot || 1) * (w.f.chargeSpeed || 1); if (w.charge >= 100) { w.charge = 100; w.chargeReady = true; } }
       return true;
     },
     cdOverride: function (w) { var cd = w.cooldown(); if (w.charged > 0) cd *= 0.5; return cd; }
@@ -480,8 +489,8 @@
   BEH[10015] = {
     fire: function (w) {
       var run = w.run, o = w.origin(), st = w.st;
-      var range = 7.5 * (1 + (w.m.range || 0));
-      var t = run.nearest(o.x, o.y, range + 1.5);
+      var range = st.range * C.RANGE_K;
+      var t = run.nearest(o.x, o.y, range + 0.5);
       if (!t) return false;
       var a = aimAt(o, t), volleys = 1 + (w.f.fireCount || 0);
       if (w.f.hitFire && (w.hitN || 0) >= w.f.hitFire[0]) { w.hitN = 0; volleys += w.f.hitFire[1]; }
@@ -511,13 +520,14 @@
   BEH[10016] = {
     fire: function (w) {
       var run = w.run, o = w.origin(), st = w.st;
-      var t = run.nearest(o.x, o.y, 24);
+      var vis = run.visR();
+      var t = run.nearest(o.x, o.y, vis);
       if (!t) return false;
-      var n = st.count, dmg = w.baseDmg(), travel = (14 + (w.params.extraBulletTravleDistance || 0) + (w.f.rangeAdd || 0)) * (1 + (w.f.rangeMul || 0));
+      var n = st.count, dmg = w.baseDmg(), travel = (16 + (w.params.extraBulletTravleDistance || 0) + (w.f.rangeAdd || 0)) * (1 + (w.f.rangeMul || 0));
       var used = {};
       if (w.f.critBuffs) trigCritBuff(run, w, 'fire');
       for (var i = 0; i < n; i++) {
-        var tg = i === 0 ? t : (run.nearest(o.x, o.y, 24, used) || t); used[tg.id] = 1;
+        var tg = i === 0 ? t : (run.nearest(o.x, o.y, vis, used) || t); used[tg.id] = 1;
         var a = aimAt(o, tg) + (i ? run.rng.range(-0.05, 0.05) : 0);
         shot(run, w, { k: 'rifle', x: o.x, y: o.y, vx: Math.cos(a) * 34, vy: Math.sin(a) * 34, r: 0.12 * st.scale, dmg: dmg, pen: 99999, maxDist: travel, edgeSplit: w.f.edgeSplit || 0, color: '#ffffff', grow: w.f.growPen, ext: w.f.hitExtend });
       }
@@ -529,12 +539,13 @@
   BEH[10013] = {
     fire: function (w) {
       var run = w.run, o = w.origin(), st = w.st;
-      var t = run.nearest(o.x, o.y, 20);
+      var vis = run.visR();
+      var t = run.nearest(o.x, o.y, vis);
       if (!t) return false;
       var n = st.count, dmg = w.baseDmg(), used = {};
       var wd = 0.07 * st.scale, life = 0.35 * Math.max(1, st.dur);
       for (var i = 0; i < n; i++) {
-        var tg = i === 0 ? t : (run.nearest(o.x, o.y, 20, used) || run.randomEnemy(true) || t); used[tg.id] = 1;
+        var tg = i === 0 ? t : (run.nearest(o.x, o.y, vis, used) || run.randomEnemy(true) || t); used[tg.id] = 1;
         var a = aimAt(o, tg);
         fireBeam(run, w, o.x, o.y, a, dmg, { wd: wd, life: life, refract: w.f.refract || 0, again: w.f.again, reflect: w.f.reflect ? 1 : 0, curved: w.f.curved });
         if (w.f.deflected) {
@@ -562,7 +573,7 @@
       for (var i = 0; i < n; i++) {
         var tg = null;
         if (run.g.preferBH && run.areas.length) { for (var b = 0; b < run.areas.length; b++) if (run.areas[b].k === 'bh') { tg = { x: run.areas[b].x, y: run.areas[b].y, id: -b - 1 }; break; } }
-        if (!tg) tg = (i === 0 ? run.nearest(o.x, o.y, 16) : run.randomEnemy(true)) || run.nearest(o.x, o.y, 16, used);
+        if (!tg) tg = (i === 0 ? run.nearest(o.x, o.y, run.visR()) : run.randomEnemy(true)) || run.nearest(o.x, o.y, run.visR(), used);
         if (!tg) continue;
         used[tg.id] = 1; any = true;
         throwGrenade(run, w, o.x, o.y, tg.x, tg.y, 1, 0);
@@ -611,7 +622,8 @@
       var run = w.run, o = w.origin(), st = w.st;
       if (w.restT > 0) return false;
       if (!run.enemies.length) return false;
-      var n = st.count, dmg = w.baseDmg(), md = st.range * 0.5;
+      var n = st.count, dmg = w.baseDmg(), md = st.range * C.RANGE_K;
+      if (!run.nearest(o.x, o.y, md + 3)) return false;
       for (var i = 0; i < n; i++) {
         var a = w.ang + i * Math.PI * 2 / n;
         shot(run, w, { k: 'sprink', x: o.x, y: o.y, vx: Math.cos(a) * 9, vy: Math.sin(a) * 9, r: 0.09 * st.scale * (1 + (w.f.sprSize || 0)), dmg: dmg, pen: st.pen, maxDist: md,
@@ -671,7 +683,7 @@
   function launchJet(run, w, x, y, scale, i, mini) {
     if (run.shots.length >= SHOT_HARD || (mini && run.shots.length >= SHOT_SOFT)) return;
     var t = run.randomEnemy(true) || run.nearest(x, y, 30);
-    var a = t ? Math.atan2(t.y - y, t.x - x) : Math.PI / 2 + run.rng.range(-0.6, 0.6);
+    var a = t ? Math.atan2(t.y - y, t.x - x) : run.rng.range(0, 6.28);
     a += (i || 0) * 0.15;
     var sp = 8.5 * (1 + w.m.speed + (w.f.jetSpeed || 0));
     run.shots.push({ k: 'jet', x: x, y: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, r: 0.42 * w.st.scale * scale * (mini ? 0.6 * (w.f.miniBoost ? (w.f.miniBoost[1] || 1) : 1) : 1), w: w, hits: {}, life: 3.6 * (1 + (w.f.orbit ? 0.6 : 0)), dist: 0, scale: scale, mini: mini, ang0: a, t: 0, gunT: 0, bombT: 0, flameT: 0, hitN: 0, cx: x, cy: y, orbR: 1 });
@@ -682,7 +694,7 @@
     if (f.orbit) {
       s.orbR += dt * f.orbit[1];
       var ang = s.ang0 + s.t * f.orbit[0] * Math.PI / 180;
-      var nx = s.cx + Math.cos(ang) * s.orbR, ny = s.cy + Math.sin(ang) * s.orbR + s.t * 0.8;
+      var nx = s.cx + Math.cos(ang) * s.orbR + Math.cos(s.ang0) * s.t * 0.8, ny = s.cy + Math.sin(ang) * s.orbR + Math.sin(s.ang0) * s.t * 0.8;
       s.vx = (nx - s.x) / dt; s.vy = (ny - s.y) / dt; s.x = nx; s.y = ny;
     }
     if (s.life <= 0 || !inField(s.x, s.y, 2)) { s.dead = true; return; }
@@ -710,7 +722,8 @@
       for (var i = 0; i < n; i++) {
         var t = i === 0 ? (run.densest() || run.randomEnemy(true)) : run.randomEnemy(true);
         if (!t) break;
-        spawnBH(run, w, t.x, Math.max(2, t.y - 0.8), 1, 0);
+        var td = Math.sqrt(t.x * t.x + t.y * t.y) || 1, bd = Math.max(3, td - 0.8);
+        spawnBH(run, w, t.x / td * bd, t.y / td * bd, 1, 0);
       }
       return true;
     }
@@ -784,17 +797,18 @@
   };
   function launchOrb(run, w, x, y, scale, gen, fixAng) {
     if (run.shots.length >= SHOT_HARD) return;
-    var a = Math.PI / 2 + run.rng.range(-1.1, 1.1), sp = 3.4 * (1 + (w.f.orbSpeed || 0)) * Math.max(0.2, 1 + (w.m.range || 0));
+    var a = run.rng.range(0, 6.28), sp = 3.4 * (1 + (w.f.orbSpeed || 0)) * Math.max(0.2, 1 + (w.m.range || 0));
     var fixed = fixAng !== undefined;
     run.shots.push({ k: 'orb', x: x, y: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, r: 0.28 * w.st.scale * scale, w: w, cd: {}, life: w.st.dur * (gen ? 0.5 : 1), dist: 0, scale: scale, gen: gen || 0, t: 0, ang: fixed ? fixAng : a, fixed: fixed, sp0: sp, spk: 1 });
   }
   GT.launchOrb = launchOrb;
   function updOrb(run, s, dt) {
     var w = s.w, f = w.f, p = w.params; s.t += dt;
-    if (s.fixed) { s.ang += dt * 1.2; var R = 4 + (s.gen ? 1.5 : 0); s.x = Math.cos(s.ang) * R; s.y = Math.sin(s.ang) * R * 0.9 + 4; }
+    if (s.fixed) { s.ang += dt * 1.2; var R = 4.5 + (s.gen ? 1.5 : 0); s.x = Math.cos(s.ang) * R; s.y = Math.sin(s.ang) * R; }
     else {
       if (s.x < C.XMIN + s.r || s.x > C.XMAX - s.r) { s.vx = -s.vx; s.x = GT.clamp(s.x, C.XMIN + s.r, C.XMAX - s.r); }
-      if (s.y < -1 + s.r || s.y > C.YMAX - s.r) { s.vy = -s.vy; s.y = GT.clamp(s.y, -1 + s.r, C.YMAX - s.r); }
+      var oy = Math.min(13, C.YMAX);
+      if (s.y < -oy + s.r || s.y > oy - s.r) { s.vy = -s.vy; s.y = GT.clamp(s.y, -oy + s.r, oy - s.r); }
     }
     if (s.life <= 0) {
       s.dead = true;

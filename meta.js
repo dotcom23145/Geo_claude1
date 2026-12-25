@@ -46,7 +46,8 @@
       patrolT: Date.now(),
       runs: 0, stats: { kills: 0, time: 0 },
       cheat: { atkMul: 1, hpMul: 1, god: false, used: false },
-      settings: { speed: 1, dmgText: true }
+      settings: { speed: 1, dmgText: true, autoBurst: false },
+      raid: { day: '', n: 0 }
     };
     return p;
   };
@@ -389,6 +390,25 @@
     res.got = got;
     return res;
   };
+
+  // ===== 快速扫荡：已通关的章节直接拿一次通关奖励（和原版一样每天 3 次）=====
+  M.RAID_MAX = 3;
+  function today() { var d = new Date(); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); }
+  M.raidLeft = function (p) { if (!p.raid || p.raid.day !== today()) return M.RAID_MAX; return Math.max(0, M.RAID_MAX - (+p.raid.n || 0)); };
+  M.quickRaid = function (p, ch, rng) {
+    if (!(p.stars[ch] >= 1) || M.raidLeft(p) <= 0) return null;
+    rng = rng || new GT.RNG((Date.now() ^ (p.seed || 1)) >>> 0);
+    var L = GT.D.levels[ch - 1];
+    var fake = { ch: ch, rng: rng, result: function () {
+      var rw = {}; for (var k in L.run) if (k !== 'level_chip_1_5_all') rw[k] = L.run[k];
+      return { win: true, stars: 0, progress: 1, rewards: rw, chips: 1 + Math.floor(rng.next() * 5), kills: 0, time: 0, level: 0, raid: true };
+    } };
+    if (!p.raid || p.raid.day !== today()) p.raid = { day: today(), n: 0 };
+    p.raid.n++;
+    return M.settle(p, fake, rng);
+  };
+  // 星星总数（主页“章节宝藏”）
+  M.starCount = function (p) { var n = 0; for (var k in p.stars) n += Math.min(3, p.stars[k] || 0); return n; };
 
   // ===== 巡逻（离线收益）=====
   M.patrolRate = function (p) { // 每小时
