@@ -444,29 +444,15 @@
     var ul = M.researchUnlockAt(sid);
     s.appendChild(h('div', { class: 'card' }, [h('b', { text: '研究解锁' })].concat(ul.map(function (u) {
       var done = lv >= u.lv, d = u.fx ? (u.fx.zd || u.fx.d || '') : '';
-      if (u.fx && u.fx.a && u.fx.a.length) { var c = cardById(+u.fx.a[u.fx.a.length - 1]); var c0 = cardById(+u.fx.a[0]); d = d.replace(/\[%s\]|\[\$2%s\]/, '[' + (c ? cardTitle(c) : '') + ']').replace(/\[\$1%s\]/, '[' + (c0 ? cardTitle(c0) : '') + ']').replace('%s', '').replace(/\$1%s|\$2%s/g, ''); }
+      if (u.fx) {
+        // 空位填参数：是卡的 id 就写卡名，否则直接写数值（比如“穿透 +1”）
+        var args = u.fx.a || [], val = function (x) { if (x === undefined) return ''; var c = cardById(+x); return c ? cardTitle(c) : String(+x === +x ? Math.round(+x * 100) / 100 : x); };
+        d = d.replace(/\$(\d)%s/g, function (m0, i) { return val(args[i - 1]); }).replace(/%s/g, function () { return val(args[args.length - 1]); });
+      }
       return h('div', { class: 'ul' + (done ? ' done' : '') }, [h('span', { class: 'lvtag', text: 'Lv' + u.lv }), h('span', { text: d.replace(/%%/g, '%') })]);
     }))));
   }
   function cardById(id) { if (!D._cardById) { D._cardById = {}; D.cards.forEach(function (c) { D._cardById[c.id] = c; }); } return D._cardById[id]; }
-
-  // ---------- 图鉴（全部升级卡） ----------
-  var codexSel = 10010;
-  function scrCodex(s) {
-    if (!unlockIdx) buildUnlockIdx();
-    var groups = GT.MAIN.map(function (x) { return [x, wname(x)]; }).concat([[0, '通用']]);
-    s.appendChild(h('div', { class: 'seg wrap' }, groups.map(function (g) { return h('button', { class: codexSel === g[0] ? 'on' : '', onclick: function () { codexSel = g[0]; render(); } }, g[1]); })));
-    var list = D.cards.filter(function (c) { return codexSel ? c.s === codexSel : c.s >= 20000 && c.s < 30000; });
-    s.appendChild(h('div', { class: 'small pad', text: '共 ' + list.length + ' 张。“可选 n 次”是一局里最多能拿几次；没写解锁方式的是默认就在卡池里。' }));
-    list.forEach(function (c) {
-      var how = c.A ? '默认' : (unlockIdx[c.id] || '特殊解锁');
-      s.appendChild(h('div', { class: 'card ccard' + (c.X ? ' gold' : '') }, [
-        h('div', { class: 'row-sb' }, [h('b', { text: cardTitle(c) }), h('span', { class: 'small', text: (c.k >= 99 ? '可选多次' : '可选 ' + c.k + ' 次') + ' · 权重 ' + c.w })]),
-        h('div', { class: 'desc', text: cardDesc(c) }),
-        h('div', { class: 'small', text: how + (c.ru.length ? ' · 需要先拿 ' + c.ru.map(function (r) { var x = cardById(r[0]); return x ? cardTitle(x) : r[0]; }).join('、') : '') + (c.rq.length ? ' · 需要 ' + c.rq.map(function (r) { return wname(r[0]) + (r[1] > 1 ? ' 升级' + r[1] + '次' : ''); }).join('、') : '') })
-      ]));
-    });
-  }
 
   // ---------- 图鉴（全部升级卡） ----------
   var codexSel = 10010;
