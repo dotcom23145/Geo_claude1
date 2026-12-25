@@ -177,11 +177,16 @@
     var n = clear($('nav'));
     TABS.forEach(function (tb) {
       var on = tab === tb[0] || (tb[0] === 'home' && (tab === 'drone' || tab === 'codex'));
-      n.appendChild(h('button', { class: on ? 'on' : '', title: tb[1], 'aria-label': tb[1], onclick: function () { tab = tb[0]; techSel = null; render(); } }, svg(ICON[tb[0]])));
+      var badge = tb[0] === 'chips' && tab !== 'chips' && P.chips.some(function (c) { return c.isNew; });
+      n.appendChild(h('button', { class: on ? 'on' : '', title: tb[1], 'aria-label': tb[1], onclick: function () { tab = tb[0]; techSel = null; render(); } }, [svg(ICON[tb[0]]), badge ? h('i', { class: 'badge' }) : null]));
     });
   }
 
+  var lastTab = null;
   function render() {
+    // 看过芯片页再离开，就把“NEW”标记清掉（底部芯片按钮上的红点同理）
+    if (lastTab === 'chips' && tab !== 'chips') { var any = false; P.chips.forEach(function (c) { if (c.isNew) { c.isNew = false; any = true; } }); if (any) save(); }
+    lastTab = tab;
     renderTop(); renderNav();
     var s = clear($('screen'));
     s.scrollTop = 0;
@@ -230,12 +235,13 @@
       h('button', { class: 'ch-arrow r', 'aria-label': '下一章', disabled: ch >= P.chapter, onclick: function () { viewCh++; render(); } })
     ]));
     home.appendChild(h('div', { class: 'star-rule' }, [h('span', { text: '★' }), ' 通关  ', h('span', { text: '★★' }), ' 以 50% 的生命值通关  ', h('span', { text: '★★★' }), ' 以 95% 的生命值通关']));
-    var left = M.raidLeft(P), canRaid = stars >= 1 && left > 0;
+    var left = M.raidLeft(P), rch = M.raidChapter(P), canRaid = rch > 0 && left > 0;
     var maxStars = Math.min(300, P.chapter) * 3 - (P.chapter < 300 || !P.stars[300] ? 3 : 0);
     home.appendChild(h('div', { class: 'home-btns' }, [
-      h('button', { class: 'side', disabled: !canRaid, onclick: function () { doRaid(ch); } }, ['快速扫荡', h('small', { text: left + ' / ' + M.RAID_MAX + (stars >= 1 ? '' : ' · 先通关') })]),
+      h('div', { class: 'sidew' }, [h('button', { class: 'side', disabled: !canRaid, onclick: function () { doRaid(rch); } }, ['快速扫荡', h('small', { text: M.raidUsed(P) + ' / ' + M.RAID_MAX })]),
+        h('div', { class: 'under', text: rch ? '关卡 ' + rch : '先通关一章' })]),
       h('button', { class: 'go', onclick: function () { startBattle(ch); } }, ['开始战斗', h('small', {}, ['评估：', h('span', { class: 'tag ' + a.tag[1], text: a.tag[0] })])]),
-      h('button', { class: 'side', onclick: treasureModal }, ['章节宝藏', h('small', { text: M.starCount(P) + ' / ' + Math.max(3, maxStars) })])
+      h('div', { class: 'sidew' }, [h('button', { class: 'side', onclick: treasureModal }, ['章节宝藏', h('small', { text: M.starCount(P) + ' / ' + Math.max(3, maxStars) })]), h('div', { class: 'under', text: '星星' })])
     ]));
     s.appendChild(home);
   }

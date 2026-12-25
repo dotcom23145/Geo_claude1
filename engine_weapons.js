@@ -138,7 +138,7 @@
     e.hp -= v; e.flash = 0.08;
     if (o.w) { var key = o.w.base; run.dmgDone[key] = (run.dmgDone[key] || 0) + v; }
     if (o.kb && !e.immuneCC) { var kx = o.kb[2], ky = o.kb[3], kl = Math.sqrt(kx * kx + ky * ky) || 1; e.kb = o.kb[1]; e.kbx = kx / kl * o.kb[0]; e.kby = ky / kl * o.kb[0]; }
-    if (run.texts.length < 70 && (crit || v > e.maxHp * 0.05 || run.rng.chance(0.25))) run.texts.push({ x: e.x + run.rng.range(-0.2, 0.2), y: e.y + e.r, s: GT.fmt(v), life: 0.55, color: crit ? '#ffd23f' : (o.color || '#ffffff'), big: crit });
+    if (run.texts.length < 70 && (crit || v > e.maxHp * 0.05 || run.rng.chance(0.25))) run.texts.push({ x: e.x + run.rng.range(-0.2, 0.2), y: e.y + e.r, s: GT.fmt(v), life: 0.55, color: crit ? '#ffd23f' : (o.color || '#ffffff'), big: crit, d: 1 });
     if (e.hp <= 0) run.kill(e, o.w);
     return v;
   };

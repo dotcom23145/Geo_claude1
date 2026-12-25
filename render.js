@@ -206,7 +206,7 @@
       if (b.k === 'rifle') { streak(ctx, bx, by, b.vx, b.vy, 2.6 * s, Math.max(2.5, br * 1.4)); }
       else if (b.k === 'sprink') { dart(ctx, bx, by, b.vx, b.vy, Math.max(0.9, b.r * 9) * s, Math.max(2.5, br * 1.9)); }
       else if (b.k === 'pellet') { streak(ctx, bx, by, b.vx, b.vy, 0.45 * s, Math.max(2.5, br * 1.6)); }
-      else { streak(ctx, bx, by, b.vx, b.vy, (b.super ? 1.6 : 1.1) * s, Math.max(2, br * (b.charged ? 2 : 1.5))); }
+      else { dart(ctx, bx, by, b.vx, b.vy, (b.super ? 2.2 : 1.6) * s, Math.max(2.2, br * (b.charged ? 2.2 : 1.5))); }   // 机枪：原版那种两头尖的长针
     }
     ctx.lineCap = 'butt'; ctx.fillStyle = WHITE; ctx.strokeStyle = WHITE;
 
@@ -284,11 +284,12 @@
       for (var ti = 0; ti < run.texts.length; ti++) {
         var tt = run.texts[ti];
         ctx.globalAlpha = Math.min(1, tt.life * 3);
-        var fs = Math.max(11, (tt.big ? 0.52 : 0.4) * s);
+        var fs = Math.max(tt.d ? 15 : 12, (tt.big ? 0.78 : 0.6) * s * (tt.d ? 1 : 0.8));
         ctx.font = 'italic 900 ' + fs + 'px system-ui, "PingFang SC", "Microsoft YaHei", sans-serif';
         ctx.lineWidth = Math.max(2, fs * 0.22); ctx.strokeStyle = 'rgba(60,20,26,0.9)';
-        ctx.strokeText(tt.s, X(tt.x), Y(tt.y));
-        ctx.fillStyle = tt.color === '#ffd23f' ? '#ffe27a' : WHITE; ctx.fillText(tt.s, X(tt.x), Y(tt.y));
+        var txt = tt.d ? '-' + tt.s : tt.s;   // 伤害数字前面带减号，和原版一样
+        ctx.strokeText(txt, X(tt.x), Y(tt.y));
+        ctx.fillStyle = tt.color === '#ffd23f' ? '#ffe27a' : WHITE; ctx.fillText(txt, X(tt.x), Y(tt.y));
       }
       ctx.globalAlpha = 1;
     }

@@ -408,6 +408,9 @@
     return M.settle(p, fake, rng);
   };
   // 星星总数（主页“章节宝藏”）
+  // 快速扫荡的关卡：最后通关的那一章（和原版一样，跟当前看的哪章无关）
+  M.raidChapter = function (p) { for (var c = Math.min(300, p.chapter); c >= 1; c--) if (p.stars[c] >= 1) return c; return 0; };
+  M.raidUsed = function (p) { return M.RAID_MAX - M.raidLeft(p); };
   M.starCount = function (p) { var n = 0; for (var k in p.stars) n += Math.min(3, p.stars[k] || 0); return n; };
 
   // ===== 巡逻（离线收益）=====
